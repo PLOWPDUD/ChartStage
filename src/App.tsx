@@ -372,12 +372,18 @@ export default function App() {
       {/* Fullscreen 60fps Rhythm Gameplay */}
       {view === 'play' && activeSong && (
         <GameCanvas
+          modId={activeMod?.id}
           song={activeSong}
           playerChar={playerChar}
           opponentChar={opponentChar}
           gfChar={gfChar}
           modCharacters={activeMod?.characters}
+          modStages={activeMod?.stages}
           stage={activeStage}
+          noteSkinAssetId={activeMod?.noteSkinAssetId}
+          noteSkinXmlAssetId={activeMod?.noteSkinXmlAssetId}
+          noteSplashAssetId={activeMod?.noteSplashAssetId}
+          noteSplashXmlAssetId={activeMod?.noteSplashXmlAssetId}
           settings={settings}
           startTimeMs={playStartMs}
           onExit={() => setView(playStartMs > 0 ? 'editor' : 'mod')}
@@ -705,6 +711,39 @@ export default function App() {
             <ChartEditor
               modId={activeMod.id}
               song={activeSong}
+              availableModEvents={Array.from(
+                new Set(
+                  [
+                    ...activeMod.songs.flatMap((s) => (s.chart.events || []).map((ev) => ev.name)),
+                    ...(activeMod.scripts || []).flatMap((sc) => [
+                      ...(sc.scope === 'event' ? [sc.name] : []),
+                      ...(sc.detectedEvents || []),
+                    ]),
+                  ]
+                    .map((n) => n.trim())
+                    .filter(Boolean)
+                )
+              )}
+              availableModNoteTypes={Array.from(
+                new Set(
+                  [
+                    ...activeMod.songs.flatMap((s) =>
+                      s.chart.notes.flatMap((sec) =>
+                        sec.sectionNotes.map((n) => (typeof n[3] === 'string' ? n[3] : ''))
+                      )
+                    ),
+                    ...(activeMod.scripts || []).flatMap((sc) => [
+                      ...(sc.scope === 'notetype' ? [sc.name] : []),
+                      ...(sc.detectedNoteTypes || []),
+                    ]),
+                  ]
+                    .map((n) => n.trim())
+                    .filter(Boolean)
+                )
+              )}
+              playerChar={playerChar}
+              opponentChar={opponentChar}
+              gfChar={gfChar}
               settings={settings}
               onUpdateSong={handleUpdateSongInMod}
               onPlaytest={(s, fromMs) => startPlay(s, fromMs)}

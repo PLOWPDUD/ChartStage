@@ -233,6 +233,14 @@ export interface ModRecord {
   characters: CharacterRecord[];
   stages: StageRecord[];
   scripts?: ScriptRecord[];
+  noteSkinAssetId?: string;
+  noteSkinFileName?: string;
+  noteSkinXmlAssetId?: string;
+  noteSkinXmlFileName?: string;
+  noteSplashAssetId?: string;
+  noteSplashFileName?: string;
+  noteSplashXmlAssetId?: string;
+  noteSplashXmlFileName?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -248,6 +256,7 @@ export interface AssetRecord {
 }
 
 export type TouchControlsMode = 'auto' | 'always' | 'off';
+export type WaveformSource = 'inst' | 'voices' | 'both';
 
 export interface PlayerSettings {
   downscroll: boolean;
@@ -260,6 +269,7 @@ export interface PlayerSettings {
   hitsounds: boolean;
   metronome: boolean;
   showWaveform: boolean;
+  waveformSource?: WaveformSource;
   touchControls: TouchControlsMode;
   keybinds: [string, string, string, string]; // Left, Down, Up, Right
   altKeybinds: [string, string, string, string];
@@ -280,6 +290,15 @@ export interface PlayResult {
   cleared: boolean;
   rating: string;
   botplay: boolean;
+}
+
+export interface PersonalBestRecord {
+  score: number;
+  accuracy: number;
+  rating: string;
+  misses: number;
+  maxCombo: number;
+  updatedAt: number;
 }
 
 export interface TimingPoint {

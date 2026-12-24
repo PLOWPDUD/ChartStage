@@ -306,11 +306,40 @@ async function importModFromSource(
       voicesAssetId: remap(s.voicesAssetId),
     }));
 
-    const scripts = (sourceMod.scripts || []).map((sc) => ({
+    const scripts: ScriptRecord[] = (sourceMod.scripts || []).map((sc) => ({
       ...sc,
       id: makeId('script'),
       assetId: remap(sc.assetId),
     }));
+
+    // Also detect any script files in scripts/, data/<song>/, songs/<song>/, custom_events/, etc.
+    // that weren't listed in the manifest (e.g. added manually to the ZIP/folder later)
+    const knownScriptPaths = new Set(scripts.map((sc) => sc.path.replace(/\\/g, '/').toLowerCase()));
+    for (const scriptPath of allPaths) {
+      if (!isScriptFilePath(scriptPath)) continue;
+      const norm = scriptPath.replace(/\\/g, '/');
+      const relNorm = prefix && norm.startsWith(prefix) ? norm.slice(prefix.length) : norm;
+      if (
+        knownScriptPaths.has(norm.toLowerCase()) ||
+        knownScriptPaths.has(relNorm.toLowerCase())
+      ) {
+        continue;
+      }
+      try {
+        const text = await readText(scriptPath);
+        const fileName = relNorm.split('/').pop() || 'script.lua';
+        const saved = await saveAsset(
+          newModId,
+          new Blob([text], { type: 'text/plain' }),
+          fileName,
+          'text/plain'
+        );
+        scripts.push(parseScriptFile(relNorm, text, saved.id));
+        knownScriptPaths.add(relNorm.toLowerCase());
+      } catch {
+        // skip unreadable script file
+      }
+    }
 
     const importedMod: ModRecord = {
       ...sourceMod,
@@ -1141,15 +1170,30 @@ export async function importModFromFolder(fileList: FileList | File[]): Promise<
     return rel.replace(/\\/g, '/');
   });
 
+  const KNOWN_FNF_ROOTS = new Set([
+    'scripts',
+    'data',
+    'songs',
+    'characters',
+    'character',
+    'stages',
+    'images',
+    'custom_events',
+    'custom_notetypes',
+  ]);
   const firstSegs = rawPaths.map((p) => p.split('/')[0]).filter(Boolean);
-  const rootName =
-    firstSegs.length > 0 && firstSegs.every((s) => s === firstSegs[0]) ? firstSegs[0] : 'Imported Mod Folder';
+  const sharedRoot =
+    firstSegs.length > 0 && firstSegs.every((s) => s === firstSegs[0]) ? firstSegs[0] : '';
+  const rootName = sharedRoot || 'Imported Mod Folder';
+  const keepSharedRoot = sharedRoot ? KNOWN_FNF_ROOTS.has(sharedRoot.toLowerCase()) : false;
 
   const fileByPath = new Map<string, File>();
   for (let i = 0; i < files.length; i++) {
     const full = rawPaths[i];
     const stripped =
-      rootName && full.startsWith(`${rootName}/`) ? full.slice(rootName.length + 1) : full;
+      sharedRoot && !keepSharedRoot && full.startsWith(`${sharedRoot}/`)
+        ? full.slice(sharedRoot.length + 1)
+        : full;
     if (stripped) fileByPath.set(stripped, files[i]);
   }
 
@@ -1161,6 +1205,99 @@ export async function importModFromFolder(fileList: FileList | File[]): Promise<
     },
     rootName
   );
+}
+
+/**
+ * Scans a selected local folder (e.g. a mod root, `scripts/`, `data/`, or a single song folder)
+ * and imports/updates all `.lua`, `.hx`, `.hxs`, `.hxc`, `.hscript` scripts and `custom_events/*.txt` definitions.
+ */
+export async function importScriptsFromFolder(
+  modId: string,
+  fileList: FileList | File[],
+  existingScripts: ScriptRecord[]
+): Promise<{ nextScripts: ScriptRecord[]; addedCount: number; updatedCount: number }> {
+  const files = Array.from(fileList);
+  const KNOWN_FNF_ROOTS = new Set([
+    'scripts',
+    'data',
+    'songs',
+    'stages',
+    'custom_events',
+    'custom_notetypes',
+  ]);
+
+  const rawPaths = files.map((f) => {
+    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+    return rel.replace(/\\/g, '/');
+  });
+  const firstSegs = rawPaths.map((p) => p.split('/')[0]).filter(Boolean);
+  const sharedRoot =
+    firstSegs.length > 0 && firstSegs.every((s) => s === firstSegs[0]) ? firstSegs[0] : '';
+  const keepSharedRoot = sharedRoot ? KNOWN_FNF_ROOTS.has(sharedRoot.toLowerCase()) : false;
+
+  const byPath = new Map<string, ScriptRecord>();
+  for (const sc of existingScripts) {
+    byPath.set(sc.path.replace(/\\/g, '/').toLowerCase(), sc);
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const full = rawPaths[i];
+    const relPath =
+      sharedRoot && !keepSharedRoot && full.startsWith(`${sharedRoot}/`)
+        ? full.slice(sharedRoot.length + 1)
+        : full;
+    if (!relPath) continue;
+
+    if (isScriptFilePath(relPath)) {
+      const text = await file.text();
+      const fileName = relPath.split('/').pop() || file.name;
+      const saved = await saveAsset(
+        modId,
+        new Blob([text], { type: 'text/plain' }),
+        fileName,
+        'text/plain'
+      );
+      const parsed = parseScriptFile(relPath, text, saved.id);
+      const key = relPath.toLowerCase();
+      if (byPath.has(key)) {
+        updatedCount += 1;
+      } else {
+        addedCount += 1;
+      }
+      byPath.set(key, parsed);
+    } else if (/(^|\/)custom_events\/[^/]+\.txt$/i.test(relPath)) {
+      const fileName = relPath.split('/').pop()!;
+      const evName = fileName.replace(/\.txt$/i, '');
+      const key = relPath.toLowerCase();
+      if (!byPath.has(key)) {
+        byPath.set(key, {
+          id: makeId('script'),
+          name: evName,
+          fileName,
+          path: relPath,
+          kind: 'chart-ref',
+          scope: 'event',
+          source: 'file',
+          detectedHooks: ['onEvent'],
+          detectedEffects: [],
+          detectedEvents: [evName],
+          detectedNoteTypes: [],
+          updatedAt: Date.now(),
+        });
+        addedCount += 1;
+      }
+    }
+  }
+
+  return {
+    nextScripts: Array.from(byPath.values()),
+    addedCount,
+    updatedCount,
+  };
 }
 
 export function triggerDownload(blob: Blob, fileName: string): void {

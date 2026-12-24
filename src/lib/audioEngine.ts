@@ -181,6 +181,21 @@ export class RhythmAudioEngine {
     }
   }
 
+  public setPlaybackRate(rate: number): void {
+    const next = Math.max(0.25, Math.min(2, rate));
+    if (Math.abs(next - this.playbackRate) < 0.001) return;
+    if (this.isPlaying) {
+      const pos = this.getSongTimeMs();
+      this.play(pos, next);
+    } else {
+      this.playbackRate = next;
+    }
+  }
+
+  public getPlaybackRate(): number {
+    return this.playbackRate;
+  }
+
   public getIsPlaying(): boolean {
     return this.isPlaying;
   }

@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FileCode2, Trash2, Upload, Download } from 'lucide-react';
+import { FileCode2, FolderOpen, Trash2, Upload, Download } from 'lucide-react';
 import { ScriptRecord } from '../types/fnf';
-import { parseScriptFile } from '../lib/scriptParser';
+import { isScriptFilePath, parseScriptFile } from '../lib/scriptParser';
 import { getAsset, saveAsset } from '../lib/storage';
-import { triggerDownload } from '../lib/modArchive';
+import { importScriptsFromFolder, triggerDownload } from '../lib/modArchive';
 
 interface ScriptsPanelProps {
   modId: string;
@@ -27,14 +27,18 @@ export const ScriptsPanel: React.FC<ScriptsPanelProps> = ({
   onSaveScripts,
   onToast,
 }) => {
-  const [filter, setFilter] = useState<'all' | 'file' | 'chart'>('all');
+  const [filter, setFilter] = useState<'all' | 'global' | 'song' | 'event' | 'file' | 'chart'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id || null);
   const [sourceText, setSourceText] = useState<string | null>(null);
   const [loadingText, setLoadingText] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = scripts.filter((sc) => {
+    if (filter === 'global') return sc.scope === 'global';
+    if (filter === 'song') return sc.scope === 'song';
+    if (filter === 'event') return sc.scope === 'event' || sc.scope === 'notetype';
     if (filter === 'file') return sc.source !== 'chart';
     if (filter === 'chart') return sc.source === 'chart';
     return true;
@@ -77,7 +81,7 @@ export const ScriptsPanel: React.FC<ScriptsPanelProps> = ({
     if (!fileList || fileList.length === 0) return;
     const added: ScriptRecord[] = [];
     for (const file of Array.from(fileList)) {
-      if (!/\.(lua|hx|hxs|hxc)$/i.test(file.name)) continue;
+      if (!isScriptFilePath(file.name)) continue;
       const text = await file.text();
       const saved = await saveAsset(
         modId,
@@ -88,7 +92,7 @@ export const ScriptsPanel: React.FC<ScriptsPanelProps> = ({
       added.push(parseScriptFile(`scripts/${file.name}`, text, saved.id));
     }
     if (added.length === 0) {
-      onToast('Select a .lua, .hx, .hxs, or .hxc script file.', 'error');
+      onToast('Select a .lua, .hx, .hxs, .hxc, or .hscript file.', 'error');
       return;
     }
     const next = [...added, ...scripts];
@@ -97,11 +101,39 @@ export const ScriptsPanel: React.FC<ScriptsPanelProps> = ({
     onToast(`Imported ${added.length} script file${added.length === 1 ? '' : 's'}.`);
   };
 
+  const handleImportFolder = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    try {
+      const { nextScripts, addedCount, updatedCount } = await importScriptsFromFolder(
+        modId,
+        fileList,
+        scripts
+      );
+      if (addedCount === 0 && updatedCount === 0) {
+        onToast('No .lua or .hx script files found in that folder.', 'error');
+        return;
+      }
+      onSaveScripts(nextScripts);
+      if (nextScripts.length > 0 && !selectedId) {
+        setSelectedId(nextScripts[0].id);
+      }
+      const parts: string[] = [];
+      if (addedCount > 0) parts.push(`${addedCount} added`);
+      if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+      onToast(`Scanned folder: ${parts.join(', ')}.`);
+    } catch {
+      onToast('Could not scan script folder.', 'error');
+    }
+  };
+
   const handleDelete = (id: string) => {
     onSaveScripts(scripts.filter((s) => s.id !== id));
     onToast('Removed script entry.');
   };
 
+  const globalCount = scripts.filter((s) => s.scope === 'global').length;
+  const songCount = scripts.filter((s) => s.scope === 'song').length;
+  const eventCount = scripts.filter((s) => s.scope === 'event' || s.scope === 'notetype').length;
   const fileCount = scripts.filter((s) => s.source !== 'chart').length;
   const chartCount = scripts.filter((s) => s.source === 'chart').length;
 
@@ -110,11 +142,22 @@ export const ScriptsPanel: React.FC<ScriptsPanelProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".lua,.hx,.hxs,.hxc"
+        accept=".lua,.hx,.hxs,.hxc,.hscript"
         multiple
         className="hidden"
         onChange={(e) => {
           handleUploadScripts(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+        onChange={(e) => {
+          handleImportFolder(e.target.files);
           e.target.value = '';
         }}
       />
@@ -123,38 +166,62 @@ export const ScriptsPanel: React.FC<ScriptsPanelProps> = ({
         <div>
           <h2 className="font-display text-xl font-bold tracking-tight">Scripts</h2>
           <p className="text-sm text-[#939aab] mt-0.5">
-            Automatically detects `.lua` / `.hx` script files and script references inside chart JSONs.
+            Detects scripts from <span className="font-mono text-xs text-[#f2f4f8]">scripts/</span>,{' '}
+            <span className="font-mono text-xs text-[#f2f4f8]">data/&lt;song&gt;/</span>,{' '}
+            <span className="font-mono text-xs text-[#f2f4f8]">custom_events/</span>, and chart JSONs.
           </p>
         </div>
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0"
-        >
-          <Upload className="w-4 h-4" />
-          Import Script
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            onClick={() => folderInputRef.current?.click()}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#272b36] text-[#f2f4f8] text-sm font-medium flex items-center gap-2 whitespace-nowrap shrink-0"
+          >
+            <FolderOpen className="w-4 h-4" />
+            Scan Folder
+          </button>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0"
+          >
+            <Upload className="w-4 h-4" />
+            Import Script
+          </button>
+        </div>
       </div>
 
       {scripts.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#373c4b] bg-[#15171e]/60 px-6 py-14 text-center">
           <p className="font-display text-lg font-semibold">No scripts detected yet</p>
           <p className="text-sm text-[#939aab] mt-1 max-w-md mx-auto">
-            Import a mod folder/ZIP containing Lua or HScript files, or add a script file directly to inspect its hooks, events, and note types.
+            Scan your mod&apos;s <span className="font-mono text-[#f2f4f8]">scripts/</span> or{' '}
+            <span className="font-mono text-[#f2f4f8]">data/&lt;song&gt;/</span> folder, or import individual Lua/HScript files.
           </p>
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="mt-5 min-h-[44px] px-4 py-2 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#272b36] text-sm font-medium inline-flex items-center gap-2"
-          >
-            <Upload className="w-4 h-4" />
-            Import Script File
-          </button>
+          <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+            <button
+              onClick={() => folderInputRef.current?.click()}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-sm font-semibold inline-flex items-center gap-2"
+            >
+              <FolderOpen className="w-4 h-4" />
+              Scan Scripts / Data Folder
+            </button>
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#272b36] text-sm font-medium inline-flex items-center gap-2"
+            >
+              <Upload className="w-4 h-4" />
+              Import Script File
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#15171e] border border-[#272b36]">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#15171e] border border-[#272b36]">
             {(
               [
                 { id: 'all', label: `All (${scripts.length})` },
+                { id: 'global', label: `Global (${globalCount})` },
+                { id: 'song', label: `Song (${songCount})` },
+                { id: 'event', label: `Events/Types (${eventCount})` },
                 { id: 'file', label: `Files (${fileCount})` },
                 { id: 'chart', label: `From Charts (${chartCount})` },
               ] as const

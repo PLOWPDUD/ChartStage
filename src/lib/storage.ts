@@ -1,4 +1,4 @@
-import { AssetRecord, ModRecord, PlayerSettings } from '../types/fnf';
+import { AssetRecord, ModRecord, PersonalBestRecord, PlayerSettings } from '../types/fnf';
 import { makeId } from './fnfParser';
 
 const DB_NAME = 'chartstage-db';
@@ -6,6 +6,7 @@ const DB_VERSION = 1;
 const STORE_MODS = 'mods';
 const STORE_ASSETS = 'assets';
 const SETTINGS_KEY = 'chartstage-settings-v1';
+const SCORES_KEY = 'chartstage-scores-v1';
 
 export const DEFAULT_SETTINGS: PlayerSettings = {
   downscroll: false,
@@ -18,6 +19,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   hitsounds: false,
   metronome: false,
   showWaveform: true,
+  waveformSource: 'inst',
   touchControls: 'auto',
   keybinds: ['KeyA', 'KeyS', 'KeyW', 'KeyD'],
   altKeybinds: ['ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight'],
@@ -179,6 +181,12 @@ export function loadSettings(): PlayerSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      waveformSource:
+        parsed.waveformSource === 'inst' ||
+        parsed.waveformSource === 'voices' ||
+        parsed.waveformSource === 'both'
+          ? parsed.waveformSource
+          : DEFAULT_SETTINGS.waveformSource,
       keybinds:
         Array.isArray(parsed.keybinds) && parsed.keybinds.length === 4
           ? (parsed.keybinds as [string, string, string, string])
@@ -199,6 +207,54 @@ export function saveSettings(settings: PlayerSettings): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function makeScoreKey(modId: string | undefined, songId: string, difficulty: string): string {
+  return `${modId || 'local'}::${songId}::${(difficulty || 'normal').trim().toLowerCase()}`;
+}
+
+export function loadPersonalBests(): Record<string, PersonalBestRecord> {
+  try {
+    const raw = localStorage.getItem(SCORES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, PersonalBestRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getPersonalBest(
+  modId: string | undefined,
+  songId: string,
+  difficulty: string
+): PersonalBestRecord | null {
+  const map = loadPersonalBests();
+  return map[makeScoreKey(modId, songId, difficulty)] || null;
+}
+
+export function savePersonalBest(
+  modId: string | undefined,
+  songId: string,
+  difficulty: string,
+  record: PersonalBestRecord
+): boolean {
+  const map = loadPersonalBests();
+  const key = makeScoreKey(modId, songId, difficulty);
+  const existing = map[key];
+  const isNewBest =
+    !existing ||
+    record.score > existing.score ||
+    (record.score === existing.score && record.accuracy > existing.accuracy);
+  if (isNewBest) {
+    map[key] = record;
+    try {
+      localStorage.setItem(SCORES_KEY, JSON.stringify(map));
+    } catch {
+      // ignore quota errors
+    }
+  }
+  return isNewBest;
 }
 
 export async function getModStorageUsage(modId: string): Promise<number> {

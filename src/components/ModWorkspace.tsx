@@ -1,13 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   Download,
   Music2,
   Play,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
+  Trophy,
   Upload,
+  X,
 } from 'lucide-react';
 import { CharacterRecord, ModRecord, ScriptRecord, SongRecord, StageRecord } from '../types/fnf';
 import {
@@ -21,11 +26,11 @@ import {
   parseFnfChartJson,
 } from '../lib/fnfParser';
 import { exportModToZip, triggerDownload } from '../lib/modArchive';
-import { getModStorageUsage, saveAsset } from '../lib/storage';
+import { getModStorageUsage, getPersonalBest, saveAsset } from '../lib/storage';
 import { CharacterStudio } from './CharacterStudio';
 import { StageStudio } from './StageStudio';
 import { ScriptsPanel } from './ScriptsPanel';
-import { buildChartRefScripts } from '../lib/scriptParser';
+import { buildChartRefScripts, slugifySimple } from '../lib/scriptParser';
 
 interface ModWorkspaceProps {
   mod: ModRecord;
@@ -52,10 +57,13 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const [storageBytes, setStorageBytes] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [skinPanelOpen, setSkinPanelOpen] = useState(false);
 
   const chartInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const pendingAudioTarget = useRef<{ songId: string; kind: 'inst' | 'voices' } | null>(null);
+  const skinInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingSkinTarget = useRef<'noteSkinPng' | 'noteSkinXml' | 'splashPng' | 'splashXml' | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -189,6 +197,55 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     }
   };
 
+  const triggerAttachSkin = (kind: 'noteSkinPng' | 'noteSkinXml' | 'splashPng' | 'splashXml') => {
+    pendingSkinTarget.current = kind;
+    if (skinInputRef.current) {
+      skinInputRef.current.accept = kind.endsWith('Xml') ? '.xml,text/xml' : 'image/png,image/*';
+      skinInputRef.current.click();
+    }
+  };
+
+  const handleAttachSkin = async (file?: File) => {
+    const kind = pendingSkinTarget.current;
+    pendingSkinTarget.current = null;
+    if (!file || !kind) return;
+    try {
+      const mime = kind.endsWith('Xml') ? 'text/xml' : file.type || 'image/png';
+      const saved = await saveAsset(mod.id, file, file.name, mime);
+      const patch: Partial<ModRecord> =
+        kind === 'noteSkinPng'
+          ? { noteSkinAssetId: saved.id, noteSkinFileName: file.name }
+          : kind === 'noteSkinXml'
+            ? { noteSkinXmlAssetId: saved.id, noteSkinXmlFileName: file.name }
+            : kind === 'splashPng'
+              ? { noteSplashAssetId: saved.id, noteSplashFileName: file.name }
+              : { noteSplashXmlAssetId: saved.id, noteSplashXmlFileName: file.name };
+      onUpdateMod({ ...mod, ...patch, updatedAt: Date.now() });
+      onToast(`Attached ${file.name}`);
+    } catch {
+      onToast('Could not store skin asset.', 'error');
+    }
+  };
+
+  const clearSkinAssets = (group: 'noteSkin' | 'splash') => {
+    const patch: Partial<ModRecord> =
+      group === 'noteSkin'
+        ? {
+            noteSkinAssetId: undefined,
+            noteSkinFileName: undefined,
+            noteSkinXmlAssetId: undefined,
+            noteSkinXmlFileName: undefined,
+          }
+        : {
+            noteSplashAssetId: undefined,
+            noteSplashFileName: undefined,
+            noteSplashXmlAssetId: undefined,
+            noteSplashXmlFileName: undefined,
+          };
+    onUpdateMod({ ...mod, ...patch, updatedAt: Date.now() });
+    onToast(group === 'noteSkin' ? 'Cleared custom note skin.' : 'Cleared custom note splashes.');
+  };
+
   const updateSongField = (songId: string, patch: Partial<SongRecord>) => {
     onUpdateMod({
       ...mod,
@@ -266,6 +323,15 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         className="hidden"
         onChange={(e) => {
           handleAttachAudio(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={skinInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          handleAttachSkin(e.target.files?.[0]);
           e.target.value = '';
         }}
       />
@@ -406,11 +472,19 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
               {mod.songs.map((song) => {
                 const counts = countChartNotes(song.chart);
                 const eventCount = song.chart.events?.length || 0;
-                const scriptRefCount = song.chart.scriptRefs?.length || 0;
+                const songSlug = slugifySimple(song.title);
+                const matchedFileScripts = (mod.scripts || []).filter(
+                  (sc) => sc.source !== 'chart' && sc.scope === 'song' && sc.songSlug === songSlug
+                ).length;
+                const scriptRefCount = Math.max(
+                  song.chart.scriptRefs?.length || 0,
+                  matchedFileScripts
+                );
                 const bpmShifts = Math.max(
                   0,
                   buildTimingMap(song.bpm, song.chart.notes, song.chart.events).length - 1
                 );
+                const pb = getPersonalBest(mod.id, song.id, song.difficulty);
                 return (
                   <div
                     key={song.id}
@@ -425,9 +499,31 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                           {counts.total} notes
                           {counts.hurt > 0 ? ` · ${counts.hurt} hurt` : ''}
                           {eventCount > 0 ? ` · ${eventCount} events` : ''}
-                          {scriptRefCount > 0 ? ` · ${scriptRefCount} scripts` : ''} ·{' '}
-                          {formatTimeMs(song.durationMs)}
+                          {scriptRefCount > 0 ? (
+                            <>
+                              {' · '}
+                              <button
+                                type="button"
+                                onClick={() => setTab('scripts')}
+                                className="underline decoration-[#373c4b] hover:text-[#f2f4f8] transition-colors"
+                              >
+                                {matchedFileScripts > 0
+                                  ? `${matchedFileScripts} song script${matchedFileScripts === 1 ? '' : 's'}`
+                                  : `${scriptRefCount} script ref${scriptRefCount === 1 ? '' : 's'}`}
+                              </button>
+                            </>
+                          ) : null}{' '}
+                          · {formatTimeMs(song.durationMs)}
                         </p>
+                        {pb && (
+                          <p className="text-[11px] font-mono tabular-nums text-[#22c55e] mt-1 inline-flex items-center gap-1.5">
+                            <Trophy className="w-3 h-3 shrink-0" />
+                            <span>
+                              Best: {pb.rating} · {pb.score.toLocaleString()} · {pb.accuracy.toFixed(1)}%
+                              {pb.misses === 0 ? ' · FC' : ` · ${pb.misses}m`}
+                            </span>
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -563,6 +659,112 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
               })}
             </div>
           )}
+
+          {/* Collapsible Custom Note Skin & Note Splashes Card */}
+          <div className="rounded-2xl border border-[#272b36] bg-[#15171e] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setSkinPanelOpen((v) => !v)}
+              className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#1c1f29]/60 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Sparkles className="w-4 h-4 text-[#ff4655] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#f2f4f8]">
+                    Custom Note Skin &amp; Splashes
+                  </div>
+                  <div className="text-[11px] text-[#939aab] truncate">
+                    {mod.noteSkinAssetId && mod.noteSkinXmlAssetId
+                      ? `Skin: ${mod.noteSkinFileName || 'NOTE_assets.png'}`
+                      : 'Default vector arrows'}
+                    {' · '}
+                    {mod.noteSplashAssetId && mod.noteSplashXmlAssetId
+                      ? `Splashes: ${mod.noteSplashFileName || 'noteSplashes.png'}`
+                      : 'Procedural hit bursts'}
+                  </div>
+                </div>
+              </div>
+              {skinPanelOpen ? (
+                <ChevronUp className="w-4 h-4 text-[#939aab] shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-[#939aab] shrink-0" />
+              )}
+            </button>
+
+            {skinPanelOpen && (
+              <div className="px-5 pb-5 pt-2 border-t border-[#272b36] grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#f2f4f8]">
+                      Note Skin (NOTE_assets)
+                    </span>
+                    {(mod.noteSkinAssetId || mod.noteSkinXmlAssetId) && (
+                      <button
+                        type="button"
+                        onClick={() => clearSkinAssets('noteSkin')}
+                        className="text-[11px] text-[#939aab] hover:text-[#f43f5e] inline-flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" /> Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerAttachSkin('noteSkinPng')}
+                      className="min-h-[40px] px-3 rounded-lg bg-[#0d0e12] hover:bg-[#1c1f29] border border-[#272b36] text-xs flex items-center gap-2 truncate"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#06b6d4] shrink-0" />
+                      <span className="truncate">{mod.noteSkinFileName || 'Upload PNG'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerAttachSkin('noteSkinXml')}
+                      className="min-h-[40px] px-3 rounded-lg bg-[#0d0e12] hover:bg-[#1c1f29] border border-[#272b36] text-xs flex items-center gap-2 truncate"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#d946ef] shrink-0" />
+                      <span className="truncate">{mod.noteSkinXmlFileName || 'Upload XML'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#f2f4f8]">
+                      Note Splashes (noteSplashes)
+                    </span>
+                    {(mod.noteSplashAssetId || mod.noteSplashXmlAssetId) && (
+                      <button
+                        type="button"
+                        onClick={() => clearSkinAssets('splash')}
+                        className="text-[11px] text-[#939aab] hover:text-[#f43f5e] inline-flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" /> Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerAttachSkin('splashPng')}
+                      className="min-h-[40px] px-3 rounded-lg bg-[#0d0e12] hover:bg-[#1c1f29] border border-[#272b36] text-xs flex items-center gap-2 truncate"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
+                      <span className="truncate">{mod.noteSplashFileName || 'Upload PNG'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerAttachSkin('splashXml')}
+                      className="min-h-[40px] px-3 rounded-lg bg-[#0d0e12] hover:bg-[#1c1f29] border border-[#272b36] text-xs flex items-center gap-2 truncate"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                      <span className="truncate">{mod.noteSplashXmlFileName || 'Upload XML'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

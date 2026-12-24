@@ -1,7 +1,7 @@
 import { FnfEvent, FnfSection, ScriptRecord, ScriptScope } from '../types/fnf';
 import { makeId } from './fnfParser';
 
-const SCRIPT_EXT_REGEX = /\.(lua|hx|hxs|hxc)$/i;
+const SCRIPT_EXT_REGEX = /\.(lua|hx|hxs|hxc|hscript)$/i;
 
 export function isScriptFilePath(path: string): boolean {
   return SCRIPT_EXT_REGEX.test(path.trim());
@@ -11,7 +11,7 @@ export function detectScriptKind(fileName: string): 'lua' | 'hscript' {
   return /\.lua$/i.test(fileName) ? 'lua' : 'hscript';
 }
 
-function slugifySimple(value: string): string {
+export function slugifySimple(value: string): string {
   return (
     value
       .toLowerCase()
@@ -23,16 +23,22 @@ function slugifySimple(value: string): string {
 
 /**
  * Classifies where a script lives inside a standard FNF / Psych / Codename Engine mod.
+ * Handles nested folders under `data/<song>/...`, `songs/<song>/...`, and `scripts/...`.
  */
 export function classifyScriptScope(rawPath: string): { scope: ScriptScope; songSlug?: string } {
   const norm = rawPath.replace(/\\/g, '/');
-  const songMatch = norm.match(/(?:^|\/)data\/([^/]+)\/[^/]+\.(lua|hx|hxs|hxc)$/i);
-  if (songMatch) {
-    return { scope: 'song', songSlug: slugifySimple(songMatch[1]) };
-  }
   if (/(?:^|\/)custom_events\//i.test(norm)) return { scope: 'event' };
   if (/(?:^|\/)custom_notetypes\//i.test(norm)) return { scope: 'notetype' };
   if (/(?:^|\/)stages\//i.test(norm)) return { scope: 'stage' };
+
+  const dataSongMatch = norm.match(/(?:^|\/)data\/([^/]+)\/(?:.+\/)?[^/]+\.(lua|hx|hxs|hxc|hscript)$/i);
+  if (dataSongMatch) {
+    return { scope: 'song', songSlug: slugifySimple(dataSongMatch[1]) };
+  }
+  const songsFolderMatch = norm.match(/(?:^|\/)songs\/([^/]+)\/(?:.+\/)?[^/]+\.(lua|hx|hxs|hxc|hscript)$/i);
+  if (songsFolderMatch) {
+    return { scope: 'song', songSlug: slugifySimple(songsFolderMatch[1]) };
+  }
   if (/(?:^|\/)scripts\//i.test(norm)) return { scope: 'global' };
   return { scope: 'custom' };
 }
@@ -74,6 +80,10 @@ const EFFECT_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: 'Camera Zoom', regex: /defaultCamZoom|Add Camera Zoom|doTweenZoom|camGame\.zoom|camHUD\.zoom/i },
   { label: 'Screen Shake', regex: /cameraShake|Screen Shake|camGame\.shake|camHUD\.shake/i },
   { label: 'Camera Flash', regex: /cameraFlash|camGame\.flash|camHUD\.flash/i },
+  { label: 'Black Screen / Fade', regex: /cameraFade|camGame\.fade|camHUD\.fade|black\s*screen|blackscreen|blackout|doTweenAlpha/i },
+  { label: 'HUD Toggle / Fade', regex: /camHUD\.alpha|camHUD\.visible|hide\s*hud|show\s*hud/i },
+  { label: 'Cinematic Bars', regex: /letterbox|cinema|black\s*bars|topBar|bottomBar/i },
+  { label: 'Lyrics / Subtitles', regex: /makeLuaText|setTextString|lyric|subtitle/i },
   { label: 'Health Drain', regex: /['"]health['"]|setHealth|addHealth|health\s*[-+]=|health\s*-\s*[\d.]/i },
   { label: 'Modchart Tweens', regex: /noteTween|setPropertyFromGroup\(\s*['"](?:player|opponent)?Strum/i },
   { label: 'Character Swap', regex: /Change Character|changeCharacter|triggerEvent\(\s*['"]Change Character/i },
@@ -109,6 +119,7 @@ export function analyzeScriptText(text: string): {
     /(?:name|eventName|n)\s*==\s*['"]([^'"]{1,48})['"]/g,
     /triggerEvent\(\s*['"]([^'"]{1,48})['"]/g,
     /case\s+['"]([^'"]{1,48})['"]\s*:/g,
+    /event\.name\s*==\s*['"]([^'"]{1,48})['"]/g,
   ];
   for (const re of eventPatterns) {
     let m: RegExpExecArray | null;

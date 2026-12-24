@@ -31,15 +31,28 @@ import {
   LoadedCharacterAssets,
   loadCharacterAssets,
 } from '../lib/spriteRenderer';
-import { getAsset, getAssetObjectUrl } from '../lib/storage';
+import { getAsset, getAssetObjectUrl, savePersonalBest } from '../lib/storage';
+import {
+  drawSparrowIconFrame,
+  loadCustomNoteSkin,
+  loadCustomNoteSplashes,
+  LoadedNoteSkin,
+  LoadedNoteSplashes,
+} from '../lib/noteSkin';
 
 interface GameCanvasProps {
+  modId?: string;
   song: SongRecord;
   playerChar?: CharacterRecord;
   opponentChar?: CharacterRecord;
   gfChar?: CharacterRecord;
   modCharacters?: CharacterRecord[];
+  modStages?: StageRecord[];
   stage?: StageRecord;
+  noteSkinAssetId?: string;
+  noteSkinXmlAssetId?: string;
+  noteSplashAssetId?: string;
+  noteSplashXmlAssetId?: string;
   settings: PlayerSettings;
   startTimeMs?: number;
   onExit: () => void;
@@ -66,6 +79,12 @@ interface LaneFlash {
   time: number;
 }
 
+interface NoteSplashEffect {
+  lane: NoteLane;
+  createdAt: number;
+  seed: number;
+}
+
 const LANE_SING_ANIMS: Record<NoteLane, AnimationName> = {
   0: 'singLEFT',
   1: 'singDOWN',
@@ -87,12 +106,18 @@ const WIN_BAD = 135;
 const WIN_SHIT = 166;
 
 export const GameCanvas: React.FC<GameCanvasProps> = ({
+  modId,
   song,
   playerChar,
   opponentChar,
   gfChar,
   modCharacters,
+  modStages,
   stage,
+  noteSkinAssetId,
+  noteSkinXmlAssetId,
+  noteSplashAssetId,
+  noteSplashXmlAssetId,
   settings,
   startTimeMs = 0,
   onExit,
@@ -105,7 +130,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const [loading, setLoading] = useState(true);
   const [paused, setPaused] = useState(false);
   const [result, setResult] = useState<PlayResult | null>(null);
+  const [isNewBest, setIsNewBest] = useState(false);
   const [countdownText, setCountdownText] = useState<string | null>(null);
+  const [countdownKey, setCountdownKey] = useState(0);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
 
   const assetsRef = useRef<{
@@ -117,6 +144,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     baseGf: LoadedCharacterAssets | null;
     byName: Map<string, LoadedCharacterAssets>;
     stageImg: HTMLImageElement | null;
+    baseStageImg: HTMLImageElement | null;
+    baseStage: StageRecord | undefined;
+    stagesByName: Map<string, { stage: StageRecord; img: HTMLImageElement | null }>;
+    noteSkin: LoadedNoteSkin | null;
+    noteSplashes: LoadedNoteSplashes | null;
   }>({
     player: null,
     opponent: null,
@@ -126,6 +158,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     baseGf: null,
     byName: new Map(),
     stageImg: null,
+    baseStageImg: null,
+    baseStage: undefined,
+    stagesByName: new Map(),
+    noteSkin: null,
+    noteSplashes: null,
   });
 
   const timing = useMemo(
@@ -153,11 +190,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     finished: false,
     countdownActive: false,
     countdownStartPerf: 0,
+    countdownBeatMs: 480,
     countdownMs: 0,
     songTimeMs: startTimeMs,
     durationMs: song.durationMs || 60000,
     notes: [] as ActiveNoteState[],
     events: [] as Array<FnfEvent & { fired: boolean }>,
+    splashes: [] as NoteSplashEffect[],
     score: 0,
     combo: 0,
     maxCombo: 0,
@@ -192,6 +231,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     gfIdleHoldUntil: 0,
     beatPulse: 0,
     eventCamZoom: 0,
+    baseEventZoom: 1,
+    targetCamZoom: 1,
+    camFollowX: 0,
+    camFollowY: 0,
+    targetCamFollowX: 0,
+    targetCamFollowY: 0,
     scrollSpeedMult: 1,
     playerAltIdle: false,
     oppAltIdle: false,
@@ -200,6 +245,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     shakeIntensity: 0,
     flashAlpha: 0,
     flashColor: '#ffffff',
+    flashDecay: 1.9,
+    fadeAlpha: 0,
+    fadeTarget: 0,
+    fadeSpeed: 1,
+    fadeColor: '#000000',
+    fadeLayer: 'all' as 'all' | 'game',
+    hudAlpha: 1,
+    targetHudAlpha: 1,
+    hudFadeSpeed: 4,
+    barsRatio: 0,
+    targetBarsRatio: 0,
+    subtitle: '' as string,
+    subtitleUntil: 0,
+    gfSpeedMult: 1,
+    activeStage: undefined as StageRecord | undefined,
     judgement: null as JudgementPopup | null,
     activePointers: new Map<number, NoteLane>(),
     touchPadRects: [] as Array<{ lane: NoteLane; x: number; y: number; w: number; h: number }>,
@@ -236,6 +296,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     assetsRef.current.player = assetsRef.current.basePlayer;
     assetsRef.current.opponent = assetsRef.current.baseOpponent;
     assetsRef.current.gf = assetsRef.current.baseGf;
+    assetsRef.current.stageImg = assetsRef.current.baseStageImg;
+    sim.activeStage = assetsRef.current.baseStage;
+    sim.splashes = [];
     sim.score = 0;
     sim.combo = 0;
     sim.maxCombo = 0;
@@ -270,6 +333,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.gfIdleHoldUntil = 0;
     sim.beatPulse = 0;
     sim.eventCamZoom = 0;
+    sim.baseEventZoom = 1;
+    sim.targetCamZoom = 1;
+    sim.camFollowX = 0;
+    sim.camFollowY = 0;
+    sim.targetCamFollowX = 0;
+    sim.targetCamFollowY = 0;
     sim.scrollSpeedMult = 1;
     sim.playerAltIdle = false;
     sim.oppAltIdle = false;
@@ -277,6 +346,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.shakeUntil = 0;
     sim.shakeIntensity = 0;
     sim.flashAlpha = 0;
+    sim.flashDecay = 1.9;
+    sim.fadeAlpha = 0;
+    sim.fadeTarget = 0;
+    sim.fadeSpeed = 1;
+    sim.fadeColor = '#000000';
+    sim.fadeLayer = 'all';
+    sim.hudAlpha = 1;
+    sim.targetHudAlpha = 1;
+    sim.hudFadeSpeed = 4;
+    sim.barsRatio = 0;
+    sim.targetBarsRatio = 0;
+    sim.subtitle = '';
+    sim.subtitleUntil = 0;
+    sim.gfSpeedMult = 1;
     sim.judgement = null;
     sim.finished = false;
     sim.paused = false;
@@ -284,14 +367,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.songTimeMs = initialMs;
     setPaused(false);
     setResult(null);
+    setIsNewBest(false);
 
-    // Brief 3-2-1-Go countdown
+    // BPM-synced 3-2-1-GO! countdown
+    const startBpm = getBpmAtTime(initialMs, timing);
+    const beatMs = Math.max(360, Math.min(680, (60 / Math.max(40, startBpm)) * 1000));
     sim.countdownActive = true;
     sim.countdownStartPerf = performance.now();
-    sim.countdownMs = 1500;
+    sim.countdownBeatMs = beatMs;
+    sim.countdownMs = beatMs * 4;
     sim.running = true;
     engineRef.current?.stop();
+    engineRef.current?.playMetronomeClick(false);
     setCountdownText('3');
+    setCountdownKey((k) => k + 1);
   };
 
   // Load audio + character sprites + stage background
@@ -303,14 +392,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     const loadAll = async () => {
       setLoading(true);
-      const [instAsset, voicesAsset, pAssets, oAssets, gAssets, stageUrl] = await Promise.all([
-        song.instAssetId ? getAsset(song.instAssetId) : Promise.resolve(undefined),
-        song.voicesAssetId ? getAsset(song.voicesAssetId) : Promise.resolve(undefined),
-        loadCharacterAssets(playerChar),
-        loadCharacterAssets(opponentChar),
-        loadCharacterAssets(gfChar),
-        getAssetObjectUrl(stage?.bgAssetId),
-      ]);
+      const [instAsset, voicesAsset, pAssets, oAssets, gAssets, stageUrl, loadedSkin, loadedSplashes] =
+        await Promise.all([
+          song.instAssetId ? getAsset(song.instAssetId) : Promise.resolve(undefined),
+          song.voicesAssetId ? getAsset(song.voicesAssetId) : Promise.resolve(undefined),
+          loadCharacterAssets(playerChar),
+          loadCharacterAssets(opponentChar),
+          loadCharacterAssets(gfChar),
+          getAssetObjectUrl(stage?.bgAssetId),
+          loadCustomNoteSkin(noteSkinAssetId, noteSkinXmlAssetId),
+          loadCustomNoteSplashes(noteSplashAssetId, noteSplashXmlAssetId),
+        ]);
 
       let stageImg: HTMLImageElement | null = null;
       if (stageUrl) {
@@ -365,6 +457,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         );
       }
 
+      // Preload stages referenced by Change Stage events
+      const stagesByName = new Map<string, { stage: StageRecord; img: HTMLImageElement | null }>();
+      if (stage) {
+        stagesByName.set(stage.name.toLowerCase(), { stage, img: stageImg });
+      }
+      const hasStageSwapEvent = (song.chart.events || []).some((ev) =>
+        /change\s*stage/i.test(ev.name)
+      );
+      if (hasStageSwapEvent && modStages && modStages.length > 0) {
+        await Promise.all(
+          modStages.map(async (st) => {
+            const key = st.name.toLowerCase();
+            if (stagesByName.has(key)) return;
+            const url = await getAssetObjectUrl(st.bgAssetId);
+            let img: HTMLImageElement | null = null;
+            if (url) {
+              img = await new Promise((resolve) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = () => resolve(null);
+                el.src = url;
+              });
+            }
+            stagesByName.set(key, { stage: st, img });
+          })
+        );
+      }
+
       if (cancelled) {
         engine.dispose();
         return;
@@ -379,6 +499,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         baseGf: gAssets,
         byName,
         stageImg,
+        baseStageImg: stageImg,
+        baseStage: stage,
+        stagesByName,
+        noteSkin: loadedSkin,
+        noteSplashes: loadedSplashes,
       };
       simRef.current.durationMs = loaded.durationMs;
       setLoading(false);
@@ -417,6 +542,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     stage?.id,
     stage?.bgAssetId,
     stage?.updatedAt,
+    noteSkinAssetId,
+    noteSkinXmlAssetId,
+    noteSplashAssetId,
+    noteSplashXmlAssetId,
     startTimeMs,
   ]);
 
@@ -433,10 +562,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     const accuracy =
       sim.totalJudged > 0 ? Math.min(100, (sim.weightedHitSum / sim.totalJudged) * 100) : 100;
+    const finalScore = Math.round(sim.score);
+    const finalRating = getRatingFromAccuracy(accuracy, sim.misses);
+    let newBest = false;
+    if (cleared && !settings.botplay) {
+      newBest = savePersonalBest(modId, song.id, song.difficulty, {
+        score: finalScore,
+        accuracy,
+        rating: finalRating,
+        misses: sim.misses,
+        maxCombo: sim.maxCombo,
+        updatedAt: Date.now(),
+      });
+    }
+    setIsNewBest(newBest);
     setResult({
       songId: song.id,
       songTitle: song.title,
-      score: Math.round(sim.score),
+      score: finalScore,
       accuracy,
       maxCombo: sim.maxCombo,
       sicks: sim.sicks,
@@ -446,7 +589,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       misses: sim.misses,
       totalNotes: sim.notes.filter((n) => n.side === 'player' && !isHurtNoteType(n.noteType)).length,
       cleared,
-      rating: getRatingFromAccuracy(accuracy, sim.misses),
+      rating: finalRating,
       botplay: settings.botplay,
     });
   };
@@ -460,8 +603,44 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
   };
 
+  const triggerGfAnimByCandidates = (candidates: string[], now = performance.now()): boolean => {
+    const gfAssets = assetsRef.current.gf;
+    const anims = gfAssets?.record.animations;
+    if (!gfAssets || !anims) return false;
+    const keys = Object.keys(anims);
+    let resolvedKey: string | undefined;
+    for (const c of candidates) {
+      const lower = c.toLowerCase();
+      resolvedKey = keys.find((k) => k.toLowerCase() === lower);
+      if (resolvedKey) break;
+    }
+    if (!resolvedKey) {
+      for (const c of candidates) {
+        const lower = c.toLowerCase();
+        resolvedKey = keys.find((k) => k.toLowerCase().includes(lower));
+        if (resolvedKey) break;
+      }
+    }
+    if (!resolvedKey) return false;
+    const cfg = anims[resolvedKey];
+    const frameCount =
+      cfg.sparrowFrameNames?.length ||
+      cfg.frameAssetIds?.length ||
+      cfg.gridFrames?.length ||
+      12;
+    const durMs =
+      Math.max(550, Math.min(3000, (frameCount / Math.max(1, cfg.fps || 24)) * 1000)) +
+      Math.max(0, cfg.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+    const sim = simRef.current;
+    sim.gfAnim = resolvedKey;
+    sim.gfAnimStart = now;
+    sim.gfHoldUntil = now + durMs;
+    return true;
+  };
+
   const registerMiss = (lane: NoteLane, note?: ActiveNoteState) => {
     const sim = simRef.current;
+    const now = performance.now();
     if (note) {
       note.missed = true;
       note.holding = false;
@@ -473,9 +652,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.totalJudged += 1;
     const missCfg = assetsRef.current.player?.record.animations[LANE_MISS_ANIMS[lane]];
     sim.playerAnim = LANE_MISS_ANIMS[lane];
-    sim.playerAnimStart = performance.now();
+    sim.playerAnimStart = now;
     sim.playerHoldUntil =
-      performance.now() + 420 + (missCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+      now + 420 + (missCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+    triggerGfAnimByCandidates(['cry', 'sad'], now);
     engineRef.current?.setVoicesMutedByMiss(true);
     triggerJudgement('Miss', '#f43f5e');
 
@@ -523,6 +703,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         sim.playerAnim = LANE_MISS_ANIMS[lane];
         sim.playerAnimStart = now;
         sim.playerHoldUntil = now + 460 + (hurtMissCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+        triggerGfAnimByCandidates(['cry', 'sad'], now);
         sim.shakeUntil = now + 260;
         sim.shakeIntensity = 9;
         sim.flashAlpha = 0.34;
@@ -554,12 +735,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         sim.score += 350;
         sim.weightedHitSum += 1;
         sim.health = Math.min(2, sim.health + 0.048);
+        sim.splashes.push({ lane, createdAt: now, seed: Math.random() });
+        if (sim.splashes.length > 24) sim.splashes.shift();
         triggerJudgement('Sick!', '#22c55e', `${Math.round(bestNote.timeMs - currentMs)}ms`);
       } else if (bestDiff <= WIN_GOOD) {
         sim.goods += 1;
         sim.score += 200;
         sim.weightedHitSum += 0.78;
         sim.health = Math.min(2, sim.health + 0.025);
+        sim.splashes.push({ lane, createdAt: now, seed: Math.random() });
+        if (sim.splashes.length > 24) sim.splashes.shift();
         triggerJudgement('Good', '#06b6d4', `${Math.round(bestNote.timeMs - currentMs)}ms`);
       } else if (bestDiff <= WIN_BAD) {
         sim.bads += 1;
@@ -577,13 +762,27 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const curBpm = getBpmAtTime(sim.songTimeMs, timing);
       const stepMs = (60 / Math.max(40, curBpm) / 4) * 1000;
       const activePlayerRec = assetsRef.current.player?.record || playerChar;
-      const singCfg = activePlayerRec?.animations[LANE_SING_ANIMS[lane]];
-      const singDurMs =
-        Math.max(stepMs * 2.5, (activePlayerRec?.singDuration || 4) * stepMs) +
-        (singCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
-      sim.playerAnim = LANE_SING_ANIMS[lane];
-      sim.playerAnimStart = now;
-      sim.playerHoldUntil = now + singDurMs;
+      const ntLower = (bestNote.noteType || '').trim().toLowerCase();
+      if (ntLower !== 'no animation') {
+        const baseSing = LANE_SING_ANIMS[lane];
+        const altKey = `${baseSing}-alt`;
+        const resolvedAnim: AnimationName =
+          ntLower === 'hey!' && activePlayerRec?.animations['hey']
+            ? 'hey'
+            : ntLower === 'alt animation' && activePlayerRec?.animations[altKey]
+              ? altKey
+              : baseSing;
+        const singCfg = activePlayerRec?.animations[resolvedAnim];
+        const singDurMs =
+          Math.max(stepMs * 2.5, (activePlayerRec?.singDuration || 4) * stepMs) +
+          (singCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+        sim.playerAnim = resolvedAnim;
+        sim.playerAnimStart = now;
+        sim.playerHoldUntil = now + singDurMs;
+        if (ntLower === 'hey!') {
+          triggerGfAnimByCandidates(['hey', 'cheer'], now);
+        }
+      }
     } else {
       sim.laneFlash[lane] = { type: 'press', time: now };
       if (!settings.ghostTapping) {
@@ -628,7 +827,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         togglePause();
         return;
       }
-      if (e.code === 'KeyR' && !simRef.current.paused) {
+      if (simRef.current.paused && !simRef.current.finished) {
+        if (e.code === 'KeyR') {
+          e.preventDefault();
+          resetAndStart(startTimeMs);
+          return;
+        }
+        if (e.code === 'Enter') {
+          e.preventDefault();
+          togglePause();
+          return;
+        }
         return;
       }
       const lane = simRef.current.keyMap.get(e.code);
@@ -729,14 +938,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const isPortrait = h > w * 1.05;
       const sim = simRef.current;
 
-      // Countdown update
+      // BPM-synced 3-2-1-GO! countdown with metronome ticks
       if (sim.running && sim.countdownActive && !sim.paused) {
         const elapsed = now - sim.countdownStartPerf;
-        const remain = sim.countdownMs - elapsed;
+        const beatIdx = Math.floor(elapsed / Math.max(100, sim.countdownBeatMs));
         let nextLabel = '';
-        if (remain > 1000) nextLabel = '3';
-        else if (remain > 500) nextLabel = '2';
-        else if (remain > 0) nextLabel = '1';
+        if (beatIdx <= 0) nextLabel = '3';
+        else if (beatIdx === 1) nextLabel = '2';
+        else if (beatIdx === 2) nextLabel = '1';
+        else if (beatIdx === 3) nextLabel = 'GO!';
         else {
           sim.countdownActive = false;
           engineRef.current?.play(startTimeMs);
@@ -745,6 +955,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         if (nextLabel !== lastCountdownLabel) {
           lastCountdownLabel = nextLabel;
           setCountdownText(nextLabel || null);
+          if (nextLabel) {
+            setCountdownKey((k) => k + 1);
+            if (beatIdx > 0) {
+              engineRef.current?.playMetronomeClick(nextLabel === 'GO!');
+            }
+          }
         }
       }
 
@@ -792,7 +1008,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
           const playerEvery = Math.max(1, Math.round(activePlayerAssets?.record.idleEveryBeats || 1));
           const oppEvery = Math.max(1, Math.round(activeOppAssets?.record.idleEveryBeats || 1));
-          const gfEvery = Math.max(1, Math.round(activeGfAssets?.record.idleEveryBeats || 1));
+          const gfEvery = Math.max(
+            1,
+            Math.round((activeGfAssets?.record.idleEveryBeats || 1) * sim.gfSpeedMult)
+          );
 
           // Restart idle animations on their beat interval once any frame timeout has finished
           if (
@@ -841,7 +1060,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         // Phase-locked beat bounce curve (zero drift at any FPS or BPM shift)
         sim.beatPulse = logicTime >= 0 ? Math.pow(1 - beatPhase, 3) : 0;
         sim.eventCamZoom = Math.max(0, sim.eventCamZoom - dtSec * 3.2);
-        sim.flashAlpha = Math.max(0, sim.flashAlpha - dtSec * 1.9);
+        sim.flashAlpha = Math.max(0, sim.flashAlpha - dtSec * sim.flashDecay);
+        sim.baseEventZoom += (sim.targetCamZoom - sim.baseEventZoom) * Math.min(1, dtSec * 5.5);
+        sim.camFollowX += (sim.targetCamFollowX - sim.camFollowX) * Math.min(1, dtSec * 6.5);
+        sim.camFollowY += (sim.targetCamFollowY - sim.camFollowY) * Math.min(1, dtSec * 6.5);
+        if (Math.abs(sim.fadeTarget - sim.fadeAlpha) > 0.002) {
+          const step = sim.fadeSpeed * dtSec;
+          if (sim.fadeAlpha < sim.fadeTarget) {
+            sim.fadeAlpha = Math.min(sim.fadeTarget, sim.fadeAlpha + step);
+          } else {
+            sim.fadeAlpha = Math.max(sim.fadeTarget, sim.fadeAlpha - step);
+          }
+        } else {
+          sim.fadeAlpha = sim.fadeTarget;
+        }
+        if (Math.abs(sim.targetHudAlpha - sim.hudAlpha) > 0.002) {
+          const step = sim.hudFadeSpeed * dtSec;
+          sim.hudAlpha =
+            sim.hudAlpha < sim.targetHudAlpha
+              ? Math.min(sim.targetHudAlpha, sim.hudAlpha + step)
+              : Math.max(sim.targetHudAlpha, sim.hudAlpha - step);
+        } else {
+          sim.hudAlpha = sim.targetHudAlpha;
+        }
+        sim.barsRatio += (sim.targetBarsRatio - sim.barsRatio) * Math.min(1, dtSec * 7.5);
+        if (sim.subtitle && sim.subtitleUntil > 0 && now > sim.subtitleUntil) {
+          sim.subtitle = '';
+          sim.subtitleUntil = 0;
+        }
 
         // Helper: find loaded character by exact, case-insensitive, or partial name
         const findLoadedChar = (rawName: string) => {
@@ -896,32 +1142,209 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           return true;
         };
 
+        const NAMED_COLORS: Record<string, string> = {
+          black: '#000000',
+          white: '#ffffff',
+          red: '#ef4444',
+          crimson: '#ff2a3c',
+          blue: '#3b82f6',
+          cyan: '#06b6d4',
+          green: '#22c55e',
+          lime: '#84cc16',
+          yellow: '#facc15',
+          orange: '#f97316',
+          purple: '#a855f7',
+          magenta: '#d946ef',
+          pink: '#ec4899',
+        };
+        const parseEventColor = (raw: string, fallback: string): string => {
+          const c = raw.trim().toLowerCase();
+          if (!c) return fallback;
+          if (NAMED_COLORS[c]) return NAMED_COLORS[c];
+          if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) return c;
+          if (/^0x[0-9a-f]{6}$/i.test(c)) return `#${c.slice(2)}`;
+          if (/^0x[0-9a-f]{8}$/i.test(c)) return `#${c.slice(4)}`;
+          if (/^[0-9a-f]{6}$/i.test(c) || /^[0-9a-f]{3}$/i.test(c)) return `#${c}`;
+          return fallback;
+        };
+        const parseToggleState = (raw: string): boolean | null => {
+          const v = raw.trim().toLowerCase();
+          if (!v) return null;
+          if (['1', 'true', 'on', 'out', 'hide', 'show_black', 'black', 'yes', 'start', 'enable'].includes(v)) {
+            return true;
+          }
+          if (['0', 'false', 'off', 'in', 'clear', 'none', 'no', 'end', 'disable', 'hide_black'].includes(v)) {
+            return false;
+          }
+          return null;
+        };
+
         // Fire chart events at their exact strum time
         for (const ev of sim.events) {
           if (ev.fired || ev.timeMs > logicTime) continue;
           ev.fired = true;
-          const evName = ev.name.toLowerCase();
-          if (evName.includes('add camera zoom')) {
-            const camAdd = parseFloat(ev.value1);
+          const evName = ev.name.toLowerCase().trim();
+          const evCompact = evName.replace(/[\s_-]+/g, '');
+          const v1 = (ev.value1 || '').trim();
+          const v2 = (ev.value2 || '').trim();
+
+          if (
+            evName.includes('add camera zoom') ||
+            evName.includes('cam boom') ||
+            evName.includes('camera beat') ||
+            evName.includes('beat bump') ||
+            evCompact === 'addzoom' ||
+            evCompact === 'bump'
+          ) {
+            const camAdd = parseFloat(v1);
             sim.eventCamZoom = Math.min(
-              0.12,
-              sim.eventCamZoom + (Number.isFinite(camAdd) && camAdd > 0 ? Math.min(0.08, camAdd) : 0.03)
+              0.16,
+              sim.eventCamZoom + (Number.isFinite(camAdd) && camAdd > 0 ? Math.min(0.12, camAdd) : 0.035)
             );
-          } else if (evName.includes('screen shake')) {
-            const parts = (ev.value1 || '').split(',').map((s) => parseFloat(s.trim()));
-            const durSec = Number.isFinite(parts[0]) && parts[0] > 0 ? Math.min(2, parts[0]) : 0.25;
+          } else if (evName.includes('shake')) {
+            const parts = v1.split(',').map((s) => parseFloat(s.trim()));
+            const durSec = Number.isFinite(parts[0]) && parts[0] > 0 ? Math.min(3, parts[0]) : 0.25;
             const intensity = Number.isFinite(parts[1]) && parts[1] > 0 ? parts[1] : 0.015;
             sim.shakeUntil = now + durSec * 1000;
-            sim.shakeIntensity = Math.min(18, Math.max(4, intensity * 650));
+            sim.shakeIntensity = Math.min(20, Math.max(4, intensity * 650));
+          } else if (
+            evName.includes('black screen') ||
+            evCompact.includes('blackscreen') ||
+            evName.includes('black out') ||
+            evCompact.includes('blackout') ||
+            evName.includes('white screen') ||
+            evCompact.includes('whitescreen') ||
+            evName.includes('fade screen') ||
+            evName.includes('screen fade') ||
+            evName.includes('camera fade') ||
+            evName.includes('cam fade') ||
+            evName.includes('fade black') ||
+            evName === 'fade' ||
+            evName === 'fade in' ||
+            evName === 'fade out' ||
+            evName === 'cover screen' ||
+            evName === 'darkness'
+          ) {
+            const isWhite = evName.includes('white screen') || evCompact.includes('whitescreen');
+            const v1Parts = v1.split(',').map((s) => s.trim());
+            const v2Parts = v2.split(',').map((s) => s.trim());
+
+            // Determine color (supports Psych hex without #, #hex, or named color)
+            let nextColor = isWhite ? '#ffffff' : '#000000';
+            if (v1Parts[0]) {
+              const maybeColor = parseEventColor(v1Parts[0], '');
+              if (maybeColor) nextColor = maybeColor;
+            }
+            sim.fadeColor = nextColor;
+
+            // Determine layer ('game' keeps arrows readable; default 'all' covers full screen)
+            const combinedLower = `${v1} ${v2}`.toLowerCase();
+            sim.fadeLayer =
+              combinedLower.includes('camgame') ||
+              combinedLower.includes('behind') ||
+              combinedLower.includes('stage')
+                ? 'game'
+                : 'all';
+
+            // Determine target opacity (1 = covered, 0 = clear)
+            let target: number;
+            if (evName.includes('fade in')) {
+              target = 0;
+            } else if (evName.includes('fade out')) {
+              target = 1;
+            } else {
+              const t1 = parseToggleState(v1Parts[0] || '');
+              const t2 = parseToggleState(v2Parts[0] || '');
+              if (t1 !== null) target = t1 ? 1 : 0;
+              else if (t2 !== null) target = t2 ? 1 : 0;
+              else target = sim.fadeTarget > 0.5 ? 0 : 1;
+            }
+
+            // Determine fade duration (0 / instant for crisp Black Screen toggles unless duration supplied)
+            let durSec = evName.includes('fade') ? 0.6 : 0;
+            for (const token of [...v1Parts, ...v2Parts]) {
+              const n = parseFloat(token);
+              if (!Number.isFinite(n)) continue;
+              // Skip bare 0/1 flags when they are clearly toggle booleans
+              if ((token === '0' || token === '1') && parseToggleState(token) !== null) continue;
+              if (n >= 0 && n <= 10) {
+                durSec = n;
+                break;
+              }
+            }
+            // Special case: "fade in" / "fade out" with v1='1' means 1s fade
+            if (evName.includes('fade')) {
+              const n1 = parseFloat(v1Parts[0] || '');
+              if (Number.isFinite(n1) && n1 > 0 && n1 <= 10) durSec = n1;
+            }
+
+            sim.fadeTarget = target;
+            if (durSec <= 0.04) {
+              sim.fadeAlpha = target;
+              sim.fadeSpeed = 100;
+            } else {
+              sim.fadeSpeed = 1 / durSec;
+            }
           } else if (evName.includes('flash')) {
-            sim.flashAlpha = 0.45;
-            sim.flashColor = /^#[0-9a-f]{3,6}$/i.test(ev.value1.trim())
-              ? ev.value1.trim()
-              : '#ffffff';
+            const parts = v2.split(',').map((s) => s.trim());
+            sim.flashColor = parseEventColor(v1, '#ffffff');
+            const durSec = parseFloat(parts[0] || v2);
+            const resolvedDur = Number.isFinite(durSec) && durSec > 0 ? Math.min(4, durSec) : 0.45;
+            sim.flashAlpha = 0.85;
+            sim.flashDecay = 0.85 / Math.max(0.08, resolvedDur);
+          } else if (evName.includes('hud') && (evName.includes('hide') || evName.includes('show') || evName.includes('toggle') || evName.includes('fade') || evName.includes('alpha'))) {
+            if (evName.includes('hide')) {
+              sim.targetHudAlpha = 0;
+              sim.hudFadeSpeed = 4;
+            } else if (evName.includes('show')) {
+              sim.targetHudAlpha = 1;
+              sim.hudFadeSpeed = 4;
+            } else {
+              const num = parseFloat(v1);
+              if (Number.isFinite(num) && num >= 0 && num <= 1) {
+                sim.targetHudAlpha = num;
+              } else {
+                const t = parseToggleState(v1);
+                sim.targetHudAlpha = t !== null ? (t ? 0 : 1) : sim.targetHudAlpha > 0.5 ? 0 : 1;
+              }
+              const d = parseFloat(v2);
+              sim.hudFadeSpeed = Number.isFinite(d) && d > 0 ? 1 / d : 4;
+            }
+          } else if (
+            evName.includes('cinema') ||
+            evName.includes('letterbox') ||
+            evName.includes('black bar') ||
+            evName === 'bars'
+          ) {
+            const num = parseFloat(v1);
+            const t = parseToggleState(v1);
+            if (t !== null) {
+              sim.targetBarsRatio = t ? 0.13 : 0;
+            } else if (Number.isFinite(num)) {
+              sim.targetBarsRatio = num <= 0 ? 0 : num > 1 ? Math.min(0.26, num / 720) : Math.min(0.26, num);
+            } else {
+              sim.targetBarsRatio = sim.targetBarsRatio > 0.02 ? 0 : 0.13;
+            }
+          } else if (
+            evName.includes('lyric') ||
+            evName.includes('subtitle') ||
+            evName.includes('caption') ||
+            evName === 'text' ||
+            evName === 'show text'
+          ) {
+            sim.subtitle = v1;
+            const dur = parseFloat(v2);
+            sim.subtitleUntil =
+              v1 && Number.isFinite(dur) && dur > 0 ? now + dur * 1000 : 0;
+          } else if (evName.includes('set gf speed')) {
+            const mult = parseFloat(v1);
+            if (Number.isFinite(mult) && mult >= 0.5 && mult <= 8) {
+              sim.gfSpeedMult = mult;
+            }
           } else if (evName.includes('change character')) {
-            const found = findLoadedChar(ev.value2);
+            const found = findLoadedChar(v2);
             if (found) {
-              const slot = ev.value1.trim().toLowerCase();
+              const slot = v1.toLowerCase();
               if (slot === 'bf' || slot === '0' || slot === 'boyfriend' || slot === 'player') {
                 assetsRef.current.player = found;
               } else if (slot === 'dad' || slot === '1' || slot === 'opponent') {
@@ -931,30 +1354,36 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               }
             }
           } else if (evName.includes('play anim')) {
-            const animName = ev.value1.trim();
-            const who = ev.value2.trim().toLowerCase();
+            const animName = v1;
+            const who = v2.toLowerCase();
             if (animName) {
               if (who === 'dad' || who === '1' || who === 'opponent') {
                 triggerCharAnim('opponent', animName);
               } else if (who === 'bf' || who === '0' || who === 'boyfriend' || who === 'player') {
                 triggerCharAnim('player', animName);
+                if (/^hey!?$/i.test(animName)) {
+                  triggerGfAnimByCandidates(['hey', 'cheer'], now);
+                }
               } else if (who === 'gf' || who === '2' || who === 'girlfriend') {
                 triggerCharAnim('gf', animName);
               } else {
                 // Default: play on whichever character has this custom animation
-                if (!triggerCharAnim('player', animName) && !triggerCharAnim('opponent', animName)) {
+                const playedPlayer = triggerCharAnim('player', animName);
+                if (playedPlayer && /^hey!?$/i.test(animName)) {
+                  triggerGfAnimByCandidates(['hey', 'cheer'], now);
+                } else if (!playedPlayer && !triggerCharAnim('opponent', animName)) {
                   triggerCharAnim('gf', animName);
                 }
               }
             }
           } else if (evName.includes('change scroll speed')) {
-            const mult = parseFloat(ev.value1);
+            const mult = parseFloat(v1);
             if (Number.isFinite(mult) && mult > 0.25 && mult < 4) {
               sim.scrollSpeedMult = mult;
             }
           } else if (evName.includes('alt idle')) {
-            const who = ev.value1.trim().toLowerCase();
-            const suffix = Boolean(ev.value2.trim());
+            const who = v1.toLowerCase();
+            const suffix = Boolean(v2);
             if (who === 'bf' || who === '0' || who === 'boyfriend' || who === 'player') {
               sim.playerAltIdle = suffix;
             } else if (who === 'gf' || who === '2' || who === 'girlfriend') {
@@ -964,9 +1393,59 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
           } else if (evName.includes('hey')) {
             const didPlayer = triggerCharAnim('player', 'hey');
-            const didGf = triggerCharAnim('gf', 'cheer');
+            const didGf = triggerGfAnimByCandidates(['hey', 'cheer'], now);
             if (!didPlayer && !didGf) {
               triggerJudgement('Hey!', '#22c55e');
+            }
+          } else if (
+            evName.includes('set cam zoom') ||
+            evName.includes('set camera zoom') ||
+            evName.includes('set default zoom') ||
+            evName.includes('tween zoom') ||
+            evName === 'camera zoom' ||
+            evName === 'cam zoom' ||
+            evName === 'zoom'
+          ) {
+            const nextZoom = parseFloat(v1);
+            if (Number.isFinite(nextZoom) && nextZoom >= 0.45 && nextZoom <= 2.2) {
+              sim.targetCamZoom = nextZoom;
+            }
+          } else if (evName.includes('camera follow pos') || evName.includes('move camera')) {
+            if (!v1 && !v2) {
+              sim.targetCamFollowX = 0;
+              sim.targetCamFollowY = 0;
+            } else if (v1.toLowerCase() === 'bf' || v1.toLowerCase() === 'player') {
+              sim.targetCamFollowX = 95;
+              sim.targetCamFollowY = 10;
+            } else if (v1.toLowerCase() === 'dad' || v1.toLowerCase() === 'opponent') {
+              sim.targetCamFollowX = -95;
+              sim.targetCamFollowY = 10;
+            } else {
+              const px = parseFloat(v1);
+              const py = parseFloat(v2);
+              if (Number.isFinite(px)) {
+                sim.targetCamFollowX = Math.max(-180, Math.min(180, (px - 640) * 0.25));
+              }
+              if (Number.isFinite(py)) {
+                sim.targetCamFollowY = Math.max(-120, Math.min(120, (py - 360) * 0.25));
+              }
+            }
+          } else if (evName.includes('change stage')) {
+            const target = v1.toLowerCase();
+            if (target) {
+              let found = assetsRef.current.stagesByName.get(target);
+              if (!found) {
+                for (const [k, entry] of assetsRef.current.stagesByName.entries()) {
+                  if (k.includes(target) || target.includes(k)) {
+                    found = entry;
+                    break;
+                  }
+                }
+              }
+              if (found) {
+                assetsRef.current.stageImg = found.img;
+                sim.activeStage = found.stage;
+              }
             }
           }
         }
@@ -982,13 +1461,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               note.hit = true;
               if (isHurt) continue;
               sim.oppFlash[note.lane] = now;
-              sim.oppAnim = LANE_SING_ANIMS[note.lane];
-              sim.oppAnimStart = now;
-              const oppSingCfg = activeOppRec?.animations[LANE_SING_ANIMS[note.lane]];
-              sim.oppHoldUntil =
-                now +
-                Math.max(stepMsNow * 2.5, note.sustainMs + (activeOppRec?.singDuration || 4) * stepMsNow) +
-                (oppSingCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+              const ntLower = (note.noteType || '').trim().toLowerCase();
+              if (ntLower !== 'no animation') {
+                const baseSing = LANE_SING_ANIMS[note.lane];
+                const altKey = `${baseSing}-alt`;
+                const resolvedAnim: AnimationName =
+                  ntLower === 'hey!' && activeOppRec?.animations['hey']
+                    ? 'hey'
+                    : ntLower === 'alt animation' && activeOppRec?.animations[altKey]
+                      ? altKey
+                      : baseSing;
+                sim.oppAnim = resolvedAnim;
+                sim.oppAnimStart = now;
+                const oppSingCfg = activeOppRec?.animations[resolvedAnim];
+                sim.oppHoldUntil =
+                  now +
+                  Math.max(stepMsNow * 2.5, note.sustainMs + (activeOppRec?.singDuration || 4) * stepMsNow) +
+                  (oppSingCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+              }
             }
           } else {
             // Player side
@@ -996,6 +1486,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               note.hit = true;
               if (note.sustainMs > 40) note.holding = true;
               sim.laneFlash[note.lane] = { type: 'hit', time: now };
+              sim.splashes.push({ lane: note.lane, createdAt: now, seed: Math.random() });
+              if (sim.splashes.length > 24) sim.splashes.shift();
               sim.sicks += 1;
               sim.score += 350;
               sim.combo += 1;
@@ -1003,16 +1495,30 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               sim.weightedHitSum += 1;
               sim.totalJudged += 1;
               sim.health = Math.min(2, sim.health + 0.04);
-              const plySingCfg = activePlayerRec?.animations[LANE_SING_ANIMS[note.lane]];
-              sim.playerAnim = LANE_SING_ANIMS[note.lane];
-              sim.playerAnimStart = now;
-              sim.playerHoldUntil =
-                now +
-                Math.max(
-                  stepMsNow * 2.5,
-                  note.sustainMs + (activePlayerRec?.singDuration || 4) * stepMsNow
-                ) +
-                (plySingCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+              const ntLower = (note.noteType || '').trim().toLowerCase();
+              if (ntLower !== 'no animation') {
+                const baseSing = LANE_SING_ANIMS[note.lane];
+                const altKey = `${baseSing}-alt`;
+                const resolvedAnim: AnimationName =
+                  ntLower === 'hey!' && activePlayerRec?.animations['hey']
+                    ? 'hey'
+                    : ntLower === 'alt animation' && activePlayerRec?.animations[altKey]
+                      ? altKey
+                      : baseSing;
+                const plySingCfg = activePlayerRec?.animations[resolvedAnim];
+                sim.playerAnim = resolvedAnim;
+                sim.playerAnimStart = now;
+                sim.playerHoldUntil =
+                  now +
+                  Math.max(
+                    stepMsNow * 2.5,
+                    note.sustainMs + (activePlayerRec?.singDuration || 4) * stepMsNow
+                  ) +
+                  (plySingCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+                if (ntLower === 'hey!') {
+                  triggerGfAnimByCandidates(['hey', 'cheer'], now);
+                }
+              }
               if (settings.hitsounds) engine?.playHitsound();
             }
 
@@ -1077,22 +1583,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         sim.lastBeat >= 0 ? Math.max(0, (renderLogicTime - sim.oppIdleBeatMs) / 1000) : 0;
       const gfIdleElapsedSec =
         sim.lastBeat >= 0 ? Math.max(0, (renderLogicTime - sim.gfIdleBeatMs) / 1000) : 0;
-      const beatZoom = 1 + sim.beatPulse * 0.014 + sim.eventCamZoom;
+      const beatZoom = (1 + sim.beatPulse * 0.014 + sim.eventCamZoom) * sim.baseEventZoom;
       const shakeActive = now < sim.shakeUntil;
       const shakeX = shakeActive ? (Math.random() - 0.5) * sim.shakeIntensity * 2 : 0;
       const shakeY = shakeActive ? (Math.random() - 0.5) * sim.shakeIntensity * 2 : 0;
+      const currentStage = sim.activeStage || stage;
 
       // Clear background
-      ctx.fillStyle = stage?.bgTint || '#0d0e12';
+      ctx.fillStyle = currentStage?.bgTint || '#0d0e12';
       ctx.fillRect(0, 0, w, h);
 
       // Draw Stage & Characters inside subtle beat-bop & event camera transform
       ctx.save();
-      ctx.translate(w / 2 + shakeX, h / 2 + shakeY);
+      ctx.translate(w / 2 + shakeX - sim.camFollowX, h / 2 + shakeY - sim.camFollowY);
       ctx.scale(beatZoom, beatZoom);
       ctx.translate(-w / 2, -h / 2);
 
-      const { stageImg, player: pAssets, opponent: oAssets, gf: gAssets } = assetsRef.current;
+      const { stageImg, player: pAssets, opponent: oAssets, gf: gAssets, noteSkin, noteSplashes } =
+        assetsRef.current;
       if (stageImg) {
         const imgAspect = stageImg.width / Math.max(1, stageImg.height);
         const viewAspect = w / Math.max(1, h);
@@ -1103,7 +1611,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         } else {
           drawW = h * imgAspect;
         }
-        const zoom = stage?.cameraZoom || 1;
+        const zoom = currentStage?.cameraZoom || 1;
         ctx.drawImage(
           stageImg,
           (w - drawW * zoom) / 2,
@@ -1111,7 +1619,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           drawW * zoom,
           drawH * zoom
         );
-        ctx.fillStyle = `rgba(10, 12, 16, ${stage?.scrimOpacity ?? 0.35})`;
+        ctx.fillStyle = `rgba(10, 12, 16, ${currentStage?.scrimOpacity ?? 0.35})`;
         ctx.fillRect(0, 0, w, h);
       } else {
         // Minimal dark studio stage grid + floor plane
@@ -1122,7 +1630,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, w, h);
 
-        const floorY = h * (isPortrait ? 0.46 : stage?.floorYRatio ?? 0.82);
+        const floorY = h * (isPortrait ? 0.46 : currentStage?.floorYRatio ?? 0.82);
         ctx.strokeStyle = 'rgba(255,255,255,0.06)';
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -1146,13 +1654,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         : Math.min(w / 1280, h / 720) * 1.15;
 
       // Draw GF behind Opponent & Player when assigned/detected
-      const oppX = isPortrait ? w * 0.26 : w * (stage?.opponentXRatio ?? 0.24);
-      const oppY = isPortrait ? h * 0.42 : h * (stage?.opponentYRatio ?? 0.84);
-      const plyX = isPortrait ? w * 0.74 : w * (stage?.playerXRatio ?? 0.76);
-      const plyY = isPortrait ? h * 0.42 : h * (stage?.playerYRatio ?? 0.84);
+      const oppX = isPortrait ? w * 0.26 : w * (currentStage?.opponentXRatio ?? 0.24);
+      const oppY = isPortrait ? h * 0.42 : h * (currentStage?.opponentYRatio ?? 0.84);
+      const plyX = isPortrait ? w * 0.74 : w * (currentStage?.playerXRatio ?? 0.76);
+      const plyY = isPortrait ? h * 0.42 : h * (currentStage?.playerYRatio ?? 0.84);
       if (gAssets) {
-        const gfX = isPortrait ? w * 0.5 : w * (stage?.gfXRatio ?? 0.5);
-        const gfY = isPortrait ? h * 0.37 : h * (stage?.gfYRatio ?? 0.78);
+        const gfX = isPortrait ? w * 0.5 : w * (currentStage?.gfXRatio ?? 0.5);
+        const gfY = isPortrait ? h * 0.37 : h * (currentStage?.gfYRatio ?? 0.78);
         drawCharacter({
           ctx,
           assets: gAssets,
@@ -1204,6 +1712,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       ctx.restore();
 
+      // Stage-only Black Screen / Fade (keeps arrows & notes visible when fadeLayer === 'game')
+      if (sim.fadeLayer === 'game' && sim.fadeAlpha > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = sim.fadeAlpha;
+        ctx.fillStyle = sim.fadeColor;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+
       // Subtle dark scrim over lane area for crystal-clear arrow legibility
       const downscroll = settings.downscroll;
       const laneSize = isPortrait
@@ -1235,7 +1752,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillRect(oppStartX - 10, 0, groupWidth + 20, h);
       }
 
-      // Draw strumline receptors
+      // Draw strumline receptors (uses custom Sparrow NOTE_assets when loaded)
       const drawReceptorRow = (startX: number, side: 'player' | 'opponent', alpha = 1) => {
         ctx.save();
         ctx.globalAlpha = alpha;
@@ -1246,6 +1763,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           let scale = 1;
           let fill = 'rgba(20, 23, 32, 0.72)';
           let stroke = 'rgba(242, 244, 248, 0.28)';
+          let receptorMode: 'static' | 'press' | 'confirm' = 'static';
 
           if (side === 'player') {
             const flash = sim.laneFlash[lane];
@@ -1253,18 +1771,39 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               scale = flash.type === 'hit' ? 1.1 : 0.92;
               fill = flash.type === 'hit' ? color : 'rgba(255,255,255,0.22)';
               stroke = '#ffffff';
+              receptorMode = flash.type === 'hit' ? 'confirm' : 'press';
             } else if (sim.pressedLanes[lane]) {
               scale = 0.92;
               fill = 'rgba(255,255,255,0.16)';
               stroke = color;
+              receptorMode = 'press';
             }
           } else if (now - sim.oppFlash[lane] < 110) {
             scale = 1.07;
             fill = color;
             stroke = '#ffffff';
+            receptorMode = 'confirm';
           }
 
-          drawArrowShape(ctx, lane, cx, strumY, laneSize * scale, fill, stroke, 2.5);
+          const skinFrame =
+            noteSkin &&
+            (receptorMode === 'confirm'
+              ? noteSkin.receptorConfirm[lane] || noteSkin.receptorStatic[lane]
+              : receptorMode === 'press'
+                ? noteSkin.receptorPress[lane] || noteSkin.receptorStatic[lane]
+                : noteSkin.receptorStatic[lane]);
+          if (noteSkin && skinFrame) {
+            drawSparrowIconFrame(
+              ctx,
+              noteSkin.image,
+              skinFrame,
+              cx,
+              strumY,
+              laneSize * (receptorMode === 'confirm' ? 1.24 : scale * 1.04)
+            );
+          } else {
+            drawArrowShape(ctx, lane, cx, strumY, laneSize * scale, fill, stroke, 2.5);
+          }
         }
         ctx.restore();
       };
@@ -1342,12 +1881,69 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             ctx.moveTo(cx + xSize, headY - xSize);
             ctx.lineTo(cx - xSize, headY + xSize);
             ctx.stroke();
+          } else if (noteSkin && noteSkin.noteFrames[note.lane]) {
+            drawSparrowIconFrame(
+              ctx,
+              noteSkin.image,
+              noteSkin.noteFrames[note.lane]!,
+              cx,
+              headY,
+              laneSize * 1.06
+            );
           } else {
             drawArrowShape(ctx, note.lane, cx, headY, laneSize, color, '#f8fafc', 2.4);
           }
         }
 
         ctx.restore();
+      }
+
+      // Draw Note Splashes (custom Sparrow splash frames or procedural radial bursts)
+      if (sim.splashes.length > 0) {
+        const splashDuration = 280;
+        sim.splashes = sim.splashes.filter((sp) => now - sp.createdAt < splashDuration);
+        for (const sp of sim.splashes) {
+          const age = now - sp.createdAt;
+          const t = Math.min(1, age / splashDuration);
+          const cx = playerStartX + sp.lane * (laneSize + laneGap) + laneSize / 2;
+          const customList = noteSplashes?.frames[sp.lane];
+          if (noteSplashes && customList && customList.length > 0) {
+            const frameIdx = Math.min(customList.length - 1, Math.floor(t * customList.length));
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - t * 0.85);
+            drawSparrowIconFrame(
+              ctx,
+              noteSplashes.image,
+              customList[frameIdx],
+              cx,
+              strumY,
+              laneSize * 2.1
+            );
+            ctx.restore();
+          } else {
+            const color = NOTE_COLORS[sp.lane];
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - t);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = Math.max(1.5, 4.5 * (1 - t));
+            ctx.beginPath();
+            ctx.arc(cx, strumY, laneSize * (0.36 + t * 0.62), 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            for (let i = 0; i < 6; i++) {
+              const ang = (i / 6) * Math.PI * 2 + sp.seed * Math.PI;
+              const dist = laneSize * (0.28 + t * 0.72);
+              const px = cx + Math.cos(ang) * dist;
+              const py = strumY + Math.sin(ang) * dist;
+              const r = Math.max(1.5, 4.2 * (1 - t));
+              ctx.beginPath();
+              ctx.arc(px, py, r, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+        }
       }
 
       // Draw mobile touch hitpads along bottom
@@ -1432,12 +2028,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const barX = (w - barW) / 2;
       const hpRatio = Math.max(0, Math.min(1, sim.health / 2)); // 0 = opp wins, 1 = player wins
 
-      // Health track (opponent left, player right)
+      // Health track (opponent left, player right) — respects Hide/Fade HUD events
       ctx.save();
-      ctx.fillStyle = opponentChar?.healthColor || '#a855f7';
-      ctx.beginPath();
-      ctx.roundRect(barX, barY, barW, barH, barH / 2);
-      ctx.fill();
+      if (sim.hudAlpha > 0.01) {
+        ctx.globalAlpha = sim.hudAlpha;
+        ctx.fillStyle = opponentChar?.healthColor || '#a855f7';
+        ctx.beginPath();
+        ctx.roundRect(barX, barY, barW, barH, barH / 2);
+        ctx.fill();
 
       ctx.fillStyle = playerChar?.healthColor || '#06b6d4';
       const playerFillW = barW * hpRatio;
@@ -1570,6 +2168,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         w / 2,
         40
       );
+      }
+      ctx.restore();
+
+      // Cinematic black letterbox bars event
+      if (sim.barsRatio > 0.004) {
+        const barPx = h * sim.barsRatio;
+        ctx.save();
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, barPx);
+        ctx.fillRect(0, h - barPx, w, barPx);
+        ctx.restore();
+      }
 
       // Optional event / hurt flash overlay
       if (sim.flashAlpha > 0.01) {
@@ -1580,7 +2190,29 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.restore();
       }
 
-      ctx.restore();
+      // Full-screen Black Screen / Screen Fade event overlay
+      if (sim.fadeLayer !== 'game' && sim.fadeAlpha > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = sim.fadeAlpha;
+        ctx.fillStyle = sim.fadeColor;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+
+      // Optional Lyrics / Subtitle event overlay (drawn cleanly above black screen for dramatic intros!)
+      if (sim.subtitle) {
+        ctx.save();
+        ctx.font = `700 ${isPortrait ? 18 : 24}px "Bricolage Grotesque", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const ly = h * (downscroll ? 0.56 : 0.72);
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.strokeText(sim.subtitle, w / 2, ly);
+        ctx.fillStyle = '#f2f4f8';
+        ctx.fillText(sim.subtitle, w / 2, ly);
+        ctx.restore();
+      }
 
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -1640,10 +2272,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         </div>
       )}
 
-      {/* Countdown */}
+      {/* BPM-synced 3-2-1-GO! Countdown */}
       {!loading && countdownText && !paused && !result && (
         <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-          <span className="font-display text-7xl sm:text-8xl font-bold text-[#f2f4f8] drop-shadow-[0_4px_24px_rgba(0,0,0,0.85)] tabular-nums">
+          <span
+            key={countdownKey}
+            className={`font-display font-bold drop-shadow-[0_6px_28px_rgba(0,0,0,0.9)] tabular-nums animate-[bounce_0.4s_ease-out] ${
+              countdownText === 'GO!'
+                ? 'text-7xl sm:text-9xl text-[#22c55e] tracking-wider'
+                : countdownText === '1'
+                  ? 'text-7xl sm:text-8xl text-[#ff4655]'
+                  : 'text-7xl sm:text-8xl text-[#f2f4f8]'
+            }`}
+          >
             {countdownText}
           </span>
         </div>
@@ -1657,6 +2298,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               <h2 className="font-display text-2xl font-bold tracking-tight">Paused</h2>
               <p className="text-sm text-[#939aab] mt-1">
                 {song.title} · {song.difficulty}
+              </p>
+              <p className="text-[11px] text-[#687082] font-mono mt-1.5">
+                Enter / Esc to resume · R to restart
               </p>
             </div>
             <div className="flex flex-col gap-2.5">
@@ -1714,6 +2358,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 <div className="font-mono text-xs text-[#939aab] mt-1 tabular-nums">
                   {result.accuracy.toFixed(1)}%
                 </div>
+                {isNewBest && (
+                  <div className="mt-1.5 text-[10px] font-mono font-bold tracking-wider text-[#22c55e]">
+                    NEW BEST!
+                  </div>
+                )}
               </div>
             </div>
 
