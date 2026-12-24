@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#0d0e12" stroke="#272b36" stroke-width="2.5"/>
+  <!-- Up (Lime) -->
+  <path d="M32 10 L40 21 H35 V28 H29 V21 H24 Z" fill="#22c55e"/>
+  <!-- Down (Cyan) -->
+  <path d="M32 54 L24 43 H29 V36 H35 V43 H40 Z" fill="#06b6d4"/>
+  <!-- Left (Magenta) -->
+  <path d="M10 32 L21 24 V29 H28 V35 H21 V40 Z" fill="#d946ef"/>
+  <!-- Right (Coral/Red) -->
+  <path d="M54 32 L43 40 V35 H36 V29 H43 V24 Z" fill="#ff4655"/>
+  <!-- Center playhead dot -->
+  <circle cx="32" cy="32" r="3.2" fill="#f2f4f8"/>
+</svg>

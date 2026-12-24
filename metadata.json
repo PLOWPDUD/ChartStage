@@ -1,0 +1,6 @@
+{
+  "name": "ChartStage",
+  "description": "Empty FNF-compatible rhythm mod creator and player with a built-in chart editor, custom character animations, dual-track audio, and mobile touch play.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
