@@ -190,8 +190,20 @@ export interface StageRecord {
   bgFileName?: string;
   jsonFileName?: string;
   luaFileName?: string;
+  luaScriptId?: string;
   sourceDir?: string;
   cameraZoom: number;
+  cameraX?: number;
+  cameraY?: number;
+  cameraPlayer?: [number, number];
+  cameraOpponent?: [number, number];
+  cameraGf?: [number, number];
+  cameraSpeed?: number;
+  bgScaleX?: number;
+  bgScaleY?: number;
+  bgOffsetX?: number;
+  bgOffsetY?: number;
+  bgFitMode?: 'cover' | 'contain' | 'stretch';
   bgTint: string;
   scrimOpacity: number;
   floorYRatio: number; // 0..1

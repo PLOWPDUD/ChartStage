@@ -36,6 +36,7 @@ import {
   buildStageTemplateLua,
   computeStageLayoutFromImage,
   measureImageBlob,
+  syncStageSettingsToLua,
 } from './stageTemplate';
 
 function slugify(value: string): string {
@@ -189,6 +190,9 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
     }
   }
 
+  const exportedScriptIds = new Set<string>();
+  const exportedPathsLower = new Set<string>();
+
   for (const stage of mod.stages) {
     const stageSlug = slugify(stage.name);
     let imgDims: { width: number; height: number } | null = null;
@@ -201,22 +205,45 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
         imgDims = await measureImageBlob(asset.blob);
       }
     }
-    // Always include fitted Psych Engine stage JSON & Lua templates so image-only stages work out of the box
-    zip.file(
-      `stages/${stageSlug}.json`,
-      buildStageTemplateJson({ ...stage, bgFileName: `${stageSlug}.${getExt(stage.bgFileName, 'png')}` }, imgDims)
-    );
-    zip.file(
-      `stages/${stageSlug}.lua`,
-      buildStageTemplateLua({ ...stage, bgFileName: `${stageSlug}.${getExt(stage.bgFileName, 'png')}` }, imgDims)
-    );
+    const stageForExport: StageRecord = {
+      ...stage,
+      bgFileName: `${stageSlug}.${getExt(stage.bgFileName, 'png')}`,
+    };
+    const linkedScript =
+      (stage.luaScriptId
+        ? (mod.scripts || []).find((sc) => sc.id === stage.luaScriptId)
+        : undefined) ||
+      (mod.scripts || []).find(
+        (sc) =>
+          sc.scope === 'stage' &&
+          sc.kind === 'lua' &&
+          (sc.name.toLowerCase() === stage.name.toLowerCase() ||
+            (stage.luaFileName && sc.fileName.toLowerCase() === stage.luaFileName.toLowerCase()))
+      );
+    let existingLuaText: string | undefined;
+    if (linkedScript?.assetId) {
+      const luaAsset = await getAsset(linkedScript.assetId);
+      if (luaAsset) {
+        existingLuaText = await luaAsset.blob.text();
+      }
+      exportedScriptIds.add(linkedScript.id);
+    }
+    const jsonPath = `stages/${stageSlug}.json`;
+    const luaPath =
+      linkedScript?.path && !linkedScript.path.startsWith('/')
+        ? linkedScript.path
+        : `stages/${stageSlug}.lua`;
+    exportedPathsLower.add(luaPath.toLowerCase());
+    zip.file(jsonPath, buildStageTemplateJson(stageForExport, imgDims));
+    zip.file(luaPath, syncStageSettingsToLua(existingLuaText, stageForExport, imgDims));
   }
 
   for (const script of mod.scripts || []) {
-    if (!script.assetId) continue;
+    if (!script.assetId || exportedScriptIds.has(script.id)) continue;
     const asset = await getAsset(script.assetId);
     if (asset) {
       const targetPath = script.path && !script.path.startsWith('/') ? script.path : `scripts/${script.fileName}`;
+      if (exportedPathsLower.has(targetPath.toLowerCase())) continue;
       zip.file(targetPath, asset.blob);
       assetRefs[script.assetId] = targetPath;
     }
@@ -952,6 +979,12 @@ async function importModFromSource(
 
   for (const [, entry] of stageDefMap.entries()) {
     let cameraZoom = 1;
+    let cameraSpeed = 1;
+    let cameraX = 0;
+    let cameraY = 0;
+    let cameraPlayer: [number, number] | undefined;
+    let cameraOpponent: [number, number] | undefined;
+    let cameraGf: [number, number] | undefined;
     let sourceDir: string | undefined;
     let playerXRatio = 0.72;
     let playerYRatio = 0.82;
@@ -965,8 +998,22 @@ async function importModFromSource(
       try {
         const data = JSON.parse(await readText(entry.jsonPath)) as Record<string, unknown>;
         if (typeof data.defaultZoom === 'number' && Number.isFinite(data.defaultZoom)) {
-          cameraZoom = Math.max(0.5, Math.min(2, data.defaultZoom));
+          cameraZoom = Math.max(0.45, Math.min(2.5, data.defaultZoom));
         }
+        if (typeof data.camera_speed === 'number' && Number.isFinite(data.camera_speed)) {
+          cameraSpeed = Math.max(0.2, Math.min(4, data.camera_speed));
+        }
+        const readCamPair = (raw: unknown): [number, number] | undefined => {
+          if (!Array.isArray(raw) || raw.length < 2) return undefined;
+          const x = Number(raw[0]);
+          const y = Number(raw[1]);
+          if (Number.isFinite(x) && Number.isFinite(y)) return [x, y];
+          return undefined;
+        };
+        cameraPlayer = readCamPair(data.camera_boyfriend);
+        cameraOpponent = readCamPair(data.camera_opponent);
+        cameraGf = readCamPair(data.camera_girlfriend);
+
         if (typeof data.directory === 'string' && data.directory.trim()) {
           sourceDir = data.directory.trim();
         }
@@ -997,22 +1044,35 @@ async function importModFromSource(
     if (entry.luaPath) {
       try {
         const luaText = await readText(entry.luaPath);
-        // Extract defaultCamZoom from Lua if present
-        const zoomMatch = luaText.match(/setProperty\(\s*['"]defaultCamZoom['"]\s*,\s*([\d.]+)\s*\)/i);
+        const zoomMatch = luaText.match(/setProperty\(\s*['"]defaultCamZoom['"]\s*,\s*([-+\d.]+)\s*\)/i);
         if (zoomMatch && (!entry.jsonPath || cameraZoom === 1)) {
           const z = parseFloat(zoomMatch[1]);
-          if (Number.isFinite(z)) cameraZoom = Math.max(0.5, Math.min(2, z));
+          if (Number.isFinite(z)) cameraZoom = Math.max(0.45, Math.min(2.5, z));
         }
-        // Extract image paths from makeLuaSprite / makeAnimatedLuaSprite / loadGraphic
+        const spdMatch = luaText.match(/setProperty\(\s*['"]cameraSpeed['"]\s*,\s*([-+\d.]+)\s*\)/i);
+        if (spdMatch) {
+          const spd = parseFloat(spdMatch[1]);
+          if (Number.isFinite(spd)) cameraSpeed = Math.max(0.2, Math.min(4, spd));
+        }
+        const cxMatch = luaText.match(/setProperty\(\s*['"]stageCameraX['"]\s*,\s*([-+\d.]+)\s*\)/i);
+        if (cxMatch) {
+          const cx = parseFloat(cxMatch[1]);
+          if (Number.isFinite(cx)) cameraX = cx;
+        }
+        const cyMatch = luaText.match(/setProperty\(\s*['"]stageCameraY['"]\s*,\s*([-+\d.]+)\s*\)/i);
+        if (cyMatch) {
+          const cy = parseFloat(cyMatch[1]);
+          if (Number.isFinite(cy)) cameraY = cy;
+        }
+        // Extract ALL image paths from makeLuaSprite / makeAnimatedLuaSprite / loadGraphic
         const spriteRegex =
           /(?:make(?:Animated)?LuaSprite|loadGraphic)\(\s*['"][^'"]+['"]\s*,\s*['"]([^'"]+)['"]/gi;
         let m: RegExpExecArray | null;
         while ((m = spriteRegex.exec(luaText)) !== null) {
           const resolved = resolveStageImage(m[1], entry.displayName, sourceDir);
           if (resolved) {
-            bgPath = resolved;
+            if (!bgPath) bgPath = resolved;
             claimedStageImgs.add(resolved);
-            break;
           }
         }
       } catch {
@@ -1047,6 +1107,12 @@ async function importModFromSource(
       luaFileName: entry.luaPath?.split('/').pop(),
       sourceDir,
       cameraZoom,
+      cameraX,
+      cameraY,
+      cameraPlayer,
+      cameraOpponent,
+      cameraGf,
+      cameraSpeed,
       bgTint: '#0d0e12',
       scrimOpacity: 0.28,
       floorYRatio: 0.82,
@@ -1060,14 +1126,22 @@ async function importModFromSource(
     });
   }
 
-  // Fallback: also import any unclaimed standalone images from images/stages/**
-  const stageImgs = allPaths.filter(
-    (p) => /(^|\/)images\/stages\/.+\.(png|jpg|jpeg|webp)$/i.test(p) && !claimedStageImgs.has(p)
-  );
+  // Fallback: import unclaimed standalone top-level images in images/stages/ as stages (skip subfolder layers of existing stages)
+  const importedStageSlugs = new Set(stages.map((s) => slugify(s.name)));
+  const stageImgs = allPaths.filter((p) => {
+    if (!/(^|\/)images\/stages\/.+\.(png|jpg|jpeg|webp)$/i.test(p)) return false;
+    if (claimedStageImgs.has(p)) return false;
+    const subMatch = p.match(/(?:^|\/)images\/stages\/([^/]+)\//i);
+    if (subMatch && importedStageSlugs.has(slugify(subMatch[1]))) {
+      return false;
+    }
+    return true;
+  });
   for (const imgPath of stageImgs) {
     const fileName = imgPath.split('/').pop()!;
     const name = fileName.replace(/\.(png|jpg|jpeg|webp)$/i, '');
     const stageSlug = slugify(name);
+    claimedStageImgs.add(imgPath);
     const blob = await readBlob(imgPath);
     const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(imgPath));
     const dims = await measureImageBlob(blob);
@@ -1204,6 +1278,57 @@ async function importModFromSource(
     });
   }
 
+  // Link existing stage Lua scripts back to each StageRecord, normalize/sync them with measured dims, and generate template Lua for image-only stages
+  for (const st of stages) {
+    const stSlug = slugify(st.name);
+    const matchedScript = fileScripts.find(
+      (sc) =>
+        sc.scope === 'stage' &&
+        sc.kind === 'lua' &&
+        (sc.name.toLowerCase() === st.name.toLowerCase() ||
+          slugify(sc.name) === stSlug ||
+          (st.luaFileName && sc.fileName.toLowerCase() === st.luaFileName.toLowerCase()))
+    );
+    if (matchedScript && matchedScript.assetId) {
+      st.luaScriptId = matchedScript.id;
+      try {
+        const asset = await getAsset(matchedScript.assetId);
+        if (asset) {
+          const origText = await asset.blob.text();
+          const imgAsset = st.bgAssetId ? await getAsset(st.bgAssetId) : undefined;
+          const dims = imgAsset ? await measureImageBlob(imgAsset.blob) : null;
+          const syncedText = syncStageSettingsToLua(origText, st, dims);
+          const savedSynced = await saveAsset(
+            newModId,
+            new Blob([syncedText], { type: 'text/plain' }),
+            matchedScript.fileName,
+            'text/plain'
+          );
+          matchedScript.assetId = savedSynced.id;
+          const parsedSynced = parseScriptFile(matchedScript.path, syncedText, savedSynced.id);
+          matchedScript.detectedHooks = parsedSynced.detectedHooks;
+          matchedScript.detectedEffects = parsedSynced.detectedEffects;
+        }
+      } catch {
+        // ignore normalization failure
+      }
+    } else if (st.luaFileName && !fileScripts.some((sc) => sc.fileName.toLowerCase() === st.luaFileName!.toLowerCase())) {
+      const imgAsset = st.bgAssetId ? await getAsset(st.bgAssetId) : undefined;
+      const dims = imgAsset ? await measureImageBlob(imgAsset.blob) : null;
+      const luaCode = buildStageTemplateLua(st, dims);
+      const luaFileName = st.luaFileName || `${stSlug}.lua`;
+      const savedLua = await saveAsset(
+        newModId,
+        new Blob([luaCode], { type: 'text/plain' }),
+        luaFileName,
+        'text/plain'
+      );
+      const parsedLua = parseScriptFile(`stages/${luaFileName}`, luaCode, savedLua.id);
+      fileScripts.push(parsedLua);
+      st.luaScriptId = parsedLua.id;
+    }
+  }
+
   // Also add script/custom-event/custom-notetype references detected inside chart files
   const chartRefScripts: ScriptRecord[] = [];
   for (const s of linkedSongs) {
@@ -1213,13 +1338,13 @@ async function importModFromSource(
   }
   const scripts = [...fileScripts, ...chartRefScripts];
 
-  // Detect images in images/ folder (popups, events, dialogue/overlays, etc.)
+  // Detect images in images/ folder (popups, events, multi-layer stage sprites in images/stages/, overlays, etc.)
   const images: ModImageRecord[] = [];
   const generalImagePaths = allPaths.filter((p) => {
     if (!/\.(png|jpg|jpeg|webp|gif)$/i.test(p)) return false;
     if (!/(^|\/)images\//i.test(p)) return false;
-    if (claimedCharPngs.has(p) || claimedStageImgs.has(p)) return false;
-    if (/(^|\/)images\/(characters?|icons|stages)\//i.test(p)) return false;
+    if (claimedCharPngs.has(p)) return false;
+    if (/(^|\/)images\/(characters?|icons)\//i.test(p)) return false;
     if (/^note_?assets\.|^notesplashes\.|^hurtnote_?assets\./i.test(p.split('/').pop() || '')) {
       return false;
     }

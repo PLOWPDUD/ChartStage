@@ -303,7 +303,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     onUpdateMod({ ...mod, characters, updatedAt: Date.now() });
   };
 
-  const handleSaveStages = (stages: StageRecord[]) => {
+  const handleSaveStagesAndScripts = (stages: StageRecord[], scripts: ScriptRecord[]) => {
     const firstStageId = stages[0]?.id;
     const validIds = new Set(stages.map((st) => st.id));
     const nextSongs = mod.songs.map((s) => {
@@ -311,7 +311,11 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       if (s.stageId && validIds.has(s.stageId)) return s;
       return { ...s, stageId: firstStageId, updatedAt: Date.now() };
     });
-    onUpdateMod({ ...mod, stages, songs: nextSongs, updatedAt: Date.now() });
+    onUpdateMod({ ...mod, stages, scripts, songs: nextSongs, updatedAt: Date.now() });
+  };
+
+  const handleSaveStages = (stages: StageRecord[]) => {
+    handleSaveStagesAndScripts(stages, mod.scripts || []);
   };
 
   const handleApplyStageToAllSongs = (stageId: string) => {
@@ -828,8 +832,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         <StageStudio
           modId={mod.id}
           stages={mod.stages}
+          scripts={mod.scripts || []}
           songCount={mod.songs.length}
           onSaveStages={handleSaveStages}
+          onSaveStagesAndScripts={handleSaveStagesAndScripts}
           onApplyToAllSongs={handleApplyStageToAllSongs}
           onToast={onToast}
         />

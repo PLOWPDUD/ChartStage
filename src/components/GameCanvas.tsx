@@ -56,6 +56,7 @@ import {
   PsychLuaRuntime,
 } from '../lib/luaEngine';
 import { slugifySimple } from '../lib/scriptParser';
+import { computeStageBgRect } from '../lib/stageTemplate';
 
 interface GameCanvasProps {
   modId?: string;
@@ -357,6 +358,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     camFollowY: 0,
     targetCamFollowX: 0,
     targetCamFollowY: 0,
+    stageCameraX: 0,
+    stageCameraY: 0,
+    cameraSpeed: 1,
+    camOffsetBoyfriend: [0, 0] as [number, number],
+    camOffsetOpponent: [0, 0] as [number, number],
+    camOffsetGf: [0, 0] as [number, number],
     scrollSpeedMult: 1,
     playerAltIdle: false,
     oppAltIdle: false,
@@ -855,25 +862,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
     } else if (evName.includes('camera follow pos') || evName.includes('move camera')) {
       if (!v1 && !v2) {
-        sim.targetCamFollowX = 0;
-        sim.targetCamFollowY = 0;
+        sim.targetCamFollowX = sim.stageCameraX;
+        sim.targetCamFollowY = sim.stageCameraY;
       } else if (v1.toLowerCase() === 'bf' || v1.toLowerCase() === 'player') {
-        sim.targetCamFollowX = 95;
-        sim.targetCamFollowY = 10;
+        focusCameraOn('boyfriend');
       } else if (v1.toLowerCase() === 'dad' || v1.toLowerCase() === 'opponent') {
-        sim.targetCamFollowX = -95;
-        sim.targetCamFollowY = 10;
+        focusCameraOn('dad');
       } else if (v1.toLowerCase() === 'gf' || v1.toLowerCase() === 'girlfriend') {
-        sim.targetCamFollowX = 0;
-        sim.targetCamFollowY = -12;
+        focusCameraOn('gf');
       } else {
         const px = parseFloat(v1);
         const py = parseFloat(v2);
         if (Number.isFinite(px)) {
-          sim.targetCamFollowX = Math.max(-180, Math.min(180, (px - 640) * 0.25));
+          sim.targetCamFollowX = Math.max(-420, Math.min(420, sim.stageCameraX + (px - 640) * 0.45));
         }
         if (Number.isFinite(py)) {
-          sim.targetCamFollowY = Math.max(-120, Math.min(120, (py - 360) * 0.25));
+          sim.targetCamFollowY = Math.max(-280, Math.min(280, sim.stageCameraY + (py - 360) * 0.45));
         }
       }
     } else if (
@@ -967,6 +971,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         if (found) {
           assetsRef.current.stageImg = found.img;
           sim.activeStage = found.stage;
+          applyStageCameraDefaults(found.stage);
         }
       }
     } else if (
@@ -980,6 +985,42 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const forMid = v2.toLowerCase().includes('mid');
         triggerCutsceneVideo(v1, !v2.toLowerCase().includes('noskip'), forMid, false);
       }
+    }
+  };
+
+  const applyStageCameraDefaults = (stageRec?: StageRecord | null) => {
+    const sim = simRef.current;
+    const zoom = stageRec?.cameraZoom && Number.isFinite(stageRec.cameraZoom) ? stageRec.cameraZoom : 1;
+    sim.baseEventZoom = zoom;
+    sim.targetCamZoom = zoom;
+    sim.stageCameraX = Number.isFinite(stageRec?.cameraX) ? stageRec!.cameraX! : 0;
+    sim.stageCameraY = Number.isFinite(stageRec?.cameraY) ? stageRec!.cameraY! : 0;
+    sim.cameraSpeed = Number.isFinite(stageRec?.cameraSpeed) ? Math.max(0.2, stageRec!.cameraSpeed!) : 1;
+    sim.camOffsetBoyfriend = [
+      stageRec?.cameraPlayer?.[0] ?? 0,
+      stageRec?.cameraPlayer?.[1] ?? 0,
+    ];
+    sim.camOffsetOpponent = [
+      stageRec?.cameraOpponent?.[0] ?? 0,
+      stageRec?.cameraOpponent?.[1] ?? 0,
+    ];
+    sim.camOffsetGf = [
+      stageRec?.cameraGf?.[0] ?? 0,
+      stageRec?.cameraGf?.[1] ?? 0,
+    ];
+  };
+
+  const focusCameraOn = (target: 'boyfriend' | 'dad' | 'gf') => {
+    const sim = simRef.current;
+    if (target === 'boyfriend') {
+      sim.targetCamFollowX = sim.stageCameraX + 85 + sim.camOffsetBoyfriend[0];
+      sim.targetCamFollowY = sim.stageCameraY + 8 + sim.camOffsetBoyfriend[1];
+    } else if (target === 'gf') {
+      sim.targetCamFollowX = sim.stageCameraX + sim.camOffsetGf[0];
+      sim.targetCamFollowY = sim.stageCameraY - 10 + sim.camOffsetGf[1];
+    } else {
+      sim.targetCamFollowX = sim.stageCameraX - 85 + sim.camOffsetOpponent[0];
+      sim.targetCamFollowY = sim.stageCameraY + 8 + sim.camOffsetOpponent[1];
     }
   };
 
@@ -1158,6 +1199,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             return sim.cutsceneWaitMode !== 'none';
           case 'defaultcamzoom':
             return sim.targetCamZoom;
+          case 'cameraspeed':
+            return sim.cameraSpeed;
+          case 'stagecamerax':
+            return sim.stageCameraX;
+          case 'stagecameray':
+            return sim.stageCameraY;
+          case 'boyfriendcameraoffset[0]':
+            return sim.camOffsetBoyfriend[0];
+          case 'boyfriendcameraoffset[1]':
+            return sim.camOffsetBoyfriend[1];
+          case 'opponentcameraoffset[0]':
+            return sim.camOffsetOpponent[0];
+          case 'opponentcameraoffset[1]':
+            return sim.camOffsetOpponent[1];
+          case 'girlfriendcameraoffset[0]':
+            return sim.camOffsetGf[0];
+          case 'girlfriendcameraoffset[1]':
+            return sim.camOffsetGf[1];
           case 'camzooming':
             return sim.camZooming;
           case 'camzoomingmult':
@@ -1320,6 +1379,37 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           case 'defaultcamzoom':
             if (Number.isFinite(num) && num >= 0.35 && num <= 2.8) sim.targetCamZoom = num;
             return true;
+          case 'cameraspeed':
+            if (Number.isFinite(num) && num >= 0.1 && num <= 5) sim.cameraSpeed = num;
+            return true;
+          case 'stagecamerax':
+            if (Number.isFinite(num)) {
+              sim.stageCameraX = Math.max(-640, Math.min(640, num));
+            }
+            return true;
+          case 'stagecameray':
+            if (Number.isFinite(num)) {
+              sim.stageCameraY = Math.max(-360, Math.min(360, num));
+            }
+            return true;
+          case 'boyfriendcameraoffset[0]':
+            if (Number.isFinite(num)) sim.camOffsetBoyfriend[0] = num;
+            return true;
+          case 'boyfriendcameraoffset[1]':
+            if (Number.isFinite(num)) sim.camOffsetBoyfriend[1] = num;
+            return true;
+          case 'opponentcameraoffset[0]':
+            if (Number.isFinite(num)) sim.camOffsetOpponent[0] = num;
+            return true;
+          case 'opponentcameraoffset[1]':
+            if (Number.isFinite(num)) sim.camOffsetOpponent[1] = num;
+            return true;
+          case 'girlfriendcameraoffset[0]':
+            if (Number.isFinite(num)) sim.camOffsetGf[0] = num;
+            return true;
+          case 'girlfriendcameraoffset[1]':
+            if (Number.isFinite(num)) sim.camOffsetGf[1] = num;
+            return true;
           case 'camzooming':
             sim.camZooming = Boolean(value);
             return true;
@@ -1358,10 +1448,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             if (Number.isFinite(num)) sim.luaCamGame.y = num;
             return true;
           case 'camgame.scroll.x':
-            if (Number.isFinite(num)) sim.targetCamFollowX = Math.max(-240, Math.min(240, num));
+            if (Number.isFinite(num)) sim.targetCamFollowX = Math.max(-640, Math.min(640, num));
             return true;
           case 'camgame.scroll.y':
-            if (Number.isFinite(num)) sim.targetCamFollowY = Math.max(-180, Math.min(180, num));
+            if (Number.isFinite(num)) sim.targetCamFollowY = Math.max(-360, Math.min(360, num));
             return true;
           case 'camhud.zoom':
             if (Number.isFinite(num) && num > 0.1) sim.luaHud.zoom = Math.max(0.3, Math.min(3, num));
@@ -1652,16 +1742,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       cameraSetTarget: (target: string) => {
         const lower = target.trim().toLowerCase();
-        const sim = simRef.current;
         if (lower === 'bf' || lower === 'boyfriend' || lower === 'player') {
-          sim.targetCamFollowX = 95;
-          sim.targetCamFollowY = 10;
+          focusCameraOn('boyfriend');
         } else if (lower === 'gf' || lower === 'girlfriend') {
-          sim.targetCamFollowX = 0;
-          sim.targetCamFollowY = -12;
+          focusCameraOn('gf');
         } else {
-          sim.targetCamFollowX = -95;
-          sim.targetCamFollowY = 10;
+          focusCameraOn('dad');
         }
       },
 
@@ -1829,12 +1915,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.gfIdleHoldUntil = 0;
     sim.beatPulse = 0;
     sim.eventCamZoom = 0;
-    sim.baseEventZoom = 1;
-    sim.targetCamZoom = 1;
-    sim.camFollowX = 0;
-    sim.camFollowY = 0;
-    sim.targetCamFollowX = 0;
-    sim.targetCamFollowY = 0;
+    applyStageCameraDefaults(assetsRef.current.baseStage);
+    const sec0 = song.chart.notes[0];
+    const initialWho = sec0?.gfSection ? 'gf' : sec0?.mustHitSection !== false ? 'boyfriend' : 'dad';
+    focusCameraOn(initialWho);
+    sim.camFollowX = sim.targetCamFollowX;
+    sim.camFollowY = sim.targetCamFollowY;
     sim.camZooming = true;
     sim.camZoomingMult = 1;
     sim.scrollSpeedMult = 1;
@@ -2052,12 +2138,35 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       const luaImageMap = buildImageLookupMap(modImages, loadedImgsById);
+      const registerStageImgInLuaMap = (st: StageRecord, img: HTMLImageElement | null) => {
+        if (!img) return;
+        const fileName = st.bgFileName || `${st.name}.png`;
+        const fileStem = fileName.replace(/\.[^.]+$/, '').toLowerCase();
+        const stNameLower = st.name.toLowerCase();
+        const stSlugLower = slugifySimple(st.name);
+        const entry: LuaImageLookupEntry = {
+          img,
+          path: `stages/${fileStem}`,
+          fileName,
+        };
+        for (const k of [
+          stNameLower,
+          stSlugLower,
+          fileName.toLowerCase(),
+          fileStem,
+          `stages/${stNameLower}`,
+          `stages/${stSlugLower}`,
+          `stages/${fileStem}`,
+          `images/stages/${fileStem}`,
+        ]) {
+          if (k && !luaImageMap.has(k)) luaImageMap.set(k, entry);
+        }
+      };
       if (stage && stageImg) {
-        luaImageMap.set(stage.name.toLowerCase(), {
-          img: stageImg,
-          path: `stages/${stage.name}`,
-          fileName: stage.bgFileName || `${stage.name}.png`,
-        });
+        registerStageImgInLuaMap(stage, stageImg);
+      }
+      for (const [, entry] of stagesByName.entries()) {
+        registerStageImgInLuaMap(entry.stage, entry.img);
       }
 
       // Preload mod videos/ cutscene assets (MP4, WebM, MOV)
@@ -2883,9 +2992,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const curSecIdx = Math.floor(curBeat / 4);
           if (curSecIdx > sim.lastSection) {
             sim.lastSection = curSecIdx;
-            luaRuntimeRef.current?.callHook('onSectionHit', []);
             const sec = song.chart.notes[curSecIdx];
             const camWho = sec?.gfSection ? 'gf' : sec?.mustHitSection !== false ? 'boyfriend' : 'dad';
+            focusCameraOn(camWho);
+            luaRuntimeRef.current?.callHook('onSectionHit', []);
             luaRuntimeRef.current?.callHook('onMoveCamera', [camWho]);
           }
           luaRuntimeRef.current?.callHook('onBeatHit', []);
@@ -2895,8 +3005,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         sim.eventCamZoom = Math.max(0, sim.eventCamZoom - dtSec * 3.2);
         sim.flashAlpha = Math.max(0, sim.flashAlpha - dtSec * sim.flashDecay);
         sim.baseEventZoom += (sim.targetCamZoom - sim.baseEventZoom) * Math.min(1, dtSec * 5.5);
-        sim.camFollowX += (sim.targetCamFollowX - sim.camFollowX) * Math.min(1, dtSec * 6.5);
-        sim.camFollowY += (sim.targetCamFollowY - sim.camFollowY) * Math.min(1, dtSec * 6.5);
+        const followLerp = Math.min(1, dtSec * 5.2 * Math.max(0.2, sim.cameraSpeed));
+        sim.camFollowX += (sim.targetCamFollowX - sim.camFollowX) * followLerp;
+        sim.camFollowY += (sim.targetCamFollowY - sim.camFollowY) * followLerp;
         if (Math.abs(sim.fadeTarget - sim.fadeAlpha) > 0.002) {
           const step = sim.fadeSpeed * dtSec;
           if (sim.fadeAlpha < sim.fadeTarget) {
@@ -3123,8 +3234,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.save();
       ctx.globalAlpha = sim.luaCamGame.alpha;
       ctx.translate(
-        w / 2 + shakeX - sim.camFollowX + (sim.luaCamGame.x / 1280) * w,
-        h / 2 + shakeY - sim.camFollowY + (sim.luaCamGame.y / 720) * h
+        w / 2 + shakeX - (sim.camFollowX / 1280) * w + (sim.luaCamGame.x / 1280) * w,
+        h / 2 + shakeY - (sim.camFollowY / 720) * h + (sim.luaCamGame.y / 720) * h
       );
       if (sim.luaCamGame.angle !== 0) {
         ctx.rotate((sim.luaCamGame.angle * Math.PI) / 180);
@@ -3132,27 +3243,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.scale(beatZoom, beatZoom);
       ctx.translate(-w / 2, -h / 2);
 
-      if (stageImg) {
-        const imgAspect = stageImg.width / Math.max(1, stageImg.height);
-        const viewAspect = w / Math.max(1, h);
-        let drawW = w;
-        let drawH = h;
-        if (viewAspect > imgAspect) {
-          drawH = w / imgAspect;
-        } else {
-          drawW = h * imgAspect;
-        }
-        const zoom = currentStage?.cameraZoom || 1;
-        ctx.drawImage(
-          stageImg,
-          (w - drawW * zoom) / 2,
-          (h - drawH * zoom) / 2,
-          drawW * zoom,
-          drawH * zoom
+      const backLuaSprites = luaRt ? luaRt.getSpritesForLayer('camGame', false) : [];
+      const luaDrawsStageBg = Boolean(
+        stageImg &&
+          backLuaSprites.some(
+            (s) => s.visible && s.alpha > 0.005 && (s.img === stageImg || s.tag.toLowerCase() === 'stagebg')
+          )
+      );
+
+      if (stageImg && !luaDrawsStageBg) {
+        const rect = computeStageBgRect(
+          { width: stageImg.width, height: stageImg.height },
+          w,
+          h,
+          currentStage
         );
-        ctx.fillStyle = `rgba(10, 12, 16, ${currentStage?.scrimOpacity ?? 0.35})`;
-        ctx.fillRect(0, 0, w, h);
-      } else {
+        ctx.drawImage(stageImg, rect.drawX, rect.drawY, rect.drawW, rect.drawH);
+      } else if (!stageImg && backLuaSprites.length === 0) {
         // Minimal dark studio stage grid + floor plane
         const grad = ctx.createRadialGradient(w / 2, h * 0.38, 20, w / 2, h * 0.45, Math.max(w, h) * 0.72);
         grad.addColorStop(0, '#1e2230');
@@ -3179,18 +3286,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       }
 
-      // Optional user stage dim overlay for extra note legibility
+      // Lua sprites placed on camGame behind characters (`addLuaSprite(tag, false)`)
+      for (const spr of backLuaSprites) {
+        drawLuaSpriteObject(ctx, spr, w, h, sim.camFollowX, sim.camFollowY);
+      }
+
+      // Stage scrim & optional user stage dim overlay for extra note legibility
+      if ((stageImg || backLuaSprites.length > 0) && (currentStage?.scrimOpacity ?? 0.35) > 0.005) {
+        ctx.fillStyle = `rgba(10, 12, 16, ${currentStage?.scrimOpacity ?? 0.35})`;
+        ctx.fillRect(-w, -h, w * 3, h * 3);
+      }
       const userStageDim = settings.stageDim ?? 0;
       if (userStageDim > 0.005) {
         ctx.fillStyle = `rgba(6, 7, 11, ${Math.min(0.85, userStageDim)})`;
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      // Lua sprites placed on camGame behind characters (`addLuaSprite(tag, false)`)
-      if (luaRt) {
-        for (const spr of luaRt.getSpritesForLayer('camGame', false)) {
-          drawLuaSpriteObject(ctx, spr, w, h, sim.camFollowX, sim.camFollowY);
-        }
+        ctx.fillRect(-w, -h, w * 3, h * 3);
       }
 
       // Draw Opponent & Player characters
