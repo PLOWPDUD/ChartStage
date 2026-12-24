@@ -6,6 +6,7 @@ import {
   ChartNote,
   DEFAULT_HOLD_TIMEOUT_MS,
   FnfEvent,
+  ModImageRecord,
   NOTE_COLORS,
   NOTE_LABELS,
   NoteLane,
@@ -48,6 +49,7 @@ interface GameCanvasProps {
   gfChar?: CharacterRecord;
   modCharacters?: CharacterRecord[];
   modStages?: StageRecord[];
+  modImages?: ModImageRecord[];
   stage?: StageRecord;
   noteSkinAssetId?: string;
   noteSkinXmlAssetId?: string;
@@ -113,6 +115,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   gfChar,
   modCharacters,
   modStages,
+  modImages,
   stage,
   noteSkinAssetId,
   noteSkinXmlAssetId,
@@ -147,6 +150,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     baseStageImg: HTMLImageElement | null;
     baseStage: StageRecord | undefined;
     stagesByName: Map<string, { stage: StageRecord; img: HTMLImageElement | null }>;
+    imagesByKey: Map<string, HTMLImageElement>;
     noteSkin: LoadedNoteSkin | null;
     noteSplashes: LoadedNoteSplashes | null;
   }>({
@@ -161,6 +165,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     baseStageImg: null,
     baseStage: undefined,
     stagesByName: new Map(),
+    imagesByKey: new Map(),
     noteSkin: null,
     noteSplashes: null,
   });
@@ -260,6 +265,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     subtitleUntil: 0,
     gfSpeedMult: 1,
     activeStage: undefined as StageRecord | undefined,
+    popupImages: [] as Array<{
+      img: HTMLImageElement;
+      createdAt: number;
+      durationMs: number;
+      fadeOutMs: number;
+      scale: number;
+      alpha: number;
+    }>,
     judgement: null as JudgementPopup | null,
     activePointers: new Map<number, NoteLane>(),
     touchPadRects: [] as Array<{ lane: NoteLane; x: number; y: number; w: number; h: number }>,
@@ -360,6 +373,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.subtitle = '';
     sim.subtitleUntil = 0;
     sim.gfSpeedMult = 1;
+    sim.popupImages = [];
     sim.judgement = null;
     sim.finished = false;
     sim.paused = false;
@@ -494,6 +508,35 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         );
       }
 
+      // Preload mod images/ assets for Image Popup / Image Flash / Show Image events
+      const imagesByKey = new Map<string, HTMLImageElement>();
+      if (modImages && modImages.length > 0) {
+        await Promise.all(
+          modImages.map(async (rec) => {
+            const url = await getAssetObjectUrl(rec.assetId);
+            if (!url) return;
+            const loadedImg = await new Promise<HTMLImageElement | null>((resolve) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => resolve(null);
+              el.src = url;
+            });
+            if (!loadedImg) return;
+            const fileStem = rec.fileName.replace(/\.[^.]+$/, '');
+            const keys = [
+              rec.name.toLowerCase(),
+              rec.fileName.toLowerCase(),
+              fileStem.toLowerCase(),
+              rec.path.toLowerCase(),
+              rec.path.replace(/\.[^.]+$/, '').toLowerCase(),
+            ];
+            for (const k of keys) {
+              if (k && !imagesByKey.has(k)) imagesByKey.set(k, loadedImg);
+            }
+          })
+        );
+      }
+
       if (cancelled) {
         engine.dispose();
         return;
@@ -511,6 +554,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         baseStageImg: stageImg,
         baseStage: stage,
         stagesByName,
+        imagesByKey,
         noteSkin: loadedSkin,
         noteSplashes: loadedSplashes,
       };
@@ -551,6 +595,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     stage?.id,
     stage?.bgAssetId,
     stage?.updatedAt,
+    modImages,
     noteSkinAssetId,
     noteSkinXmlAssetId,
     noteSplashAssetId,
@@ -1465,6 +1510,89 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 sim.targetCamFollowY = Math.max(-120, Math.min(120, (py - 360) * 0.25));
               }
             }
+          } else if (
+            evName.includes('hide image') ||
+            evName.includes('clear image') ||
+            evName.includes('remove image') ||
+            evName.includes('hide popup')
+          ) {
+            sim.popupImages = [];
+          } else if (
+            evCompact.includes('imagepopup') ||
+            evName.includes('image popup') ||
+            evName.includes('popup image') ||
+            evName.includes('image flash') ||
+            evCompact.includes('imageflash') ||
+            evName.includes('show image') ||
+            evCompact.includes('showimage') ||
+            evName.includes('jumpscare')
+          ) {
+            const v1Parts = v1.split(',').map((s) => s.trim());
+            const v2Parts = v2.split(',').map((s) => s.trim());
+            const rawTarget = (v1Parts[0] || '').trim();
+            const targetLower = rawTarget.toLowerCase();
+            if (
+              !targetLower ||
+              ['off', 'hide', 'clear', 'none', 'remove'].includes(targetLower)
+            ) {
+              sim.popupImages = [];
+            } else {
+              const norm = targetLower
+                .replace(/\\/g, '/')
+                .replace(/^images\//, '');
+              const normNoExt = norm.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '');
+              const stem = normNoExt.split('/').pop() || normNoExt;
+              const imgMap = assetsRef.current.imagesByKey;
+              let resolvedImg =
+                imgMap.get(norm) ||
+                imgMap.get(normNoExt) ||
+                imgMap.get(stem) ||
+                imgMap.get(`images/${norm}`);
+              if (!resolvedImg) {
+                for (const [k, candidate] of imgMap.entries()) {
+                  if (k.includes(normNoExt) || normNoExt.includes(k)) {
+                    resolvedImg = candidate;
+                    break;
+                  }
+                }
+              }
+              if (resolvedImg) {
+                const combinedLower = `${v1} ${v2}`.toLowerCase();
+                const isStay =
+                  combinedLower.includes('stay') ||
+                  combinedLower.includes('forever') ||
+                  combinedLower.includes('perm') ||
+                  v2Parts[0] === '-1';
+                const numV2 = parseFloat(v2Parts[0] || '');
+                const numV1Second = parseFloat(v1Parts[1] || '');
+                const durSec = isStay
+                  ? 0
+                  : Number.isFinite(numV2) && numV2 > 0
+                    ? Math.min(20, numV2)
+                    : Number.isFinite(numV1Second) && numV1Second > 0
+                      ? Math.min(20, numV1Second)
+                      : evName.includes('flash')
+                        ? 0.85
+                        : 1.2;
+                const maybeScale = parseFloat(v2Parts[1] || '');
+                const scale =
+                  Number.isFinite(maybeScale) && maybeScale >= 0.1 && maybeScale <= 3
+                    ? maybeScale
+                    : 1;
+                sim.popupImages = [
+                  {
+                    img: resolvedImg,
+                    createdAt: now,
+                    durationMs: durSec * 1000,
+                    fadeOutMs: evName.includes('flash')
+                      ? Math.max(200, durSec * 1000)
+                      : Math.min(350, durSec * 300),
+                    scale,
+                    alpha: 1,
+                  },
+                ];
+              }
+            }
           } else if (evName.includes('change stage')) {
             const target = v1.toLowerCase();
             if (target) {
@@ -2277,6 +2405,37 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.fillStyle = sim.fadeColor;
         ctx.fillRect(0, 0, w, h);
         ctx.restore();
+      }
+
+      // Image Popup / Image Flash event overlay
+      if (sim.popupImages.length > 0) {
+        sim.popupImages = sim.popupImages.filter(
+          (p) => p.durationMs <= 0 || now - p.createdAt < p.durationMs
+        );
+        for (const pop of sim.popupImages) {
+          const age = Math.max(0, now - pop.createdAt);
+          let alpha = pop.alpha;
+          if (pop.durationMs > 0) {
+            const remaining = pop.durationMs - age;
+            if (remaining < pop.fadeOutMs) {
+              alpha *= Math.max(0, remaining / Math.max(1, pop.fadeOutMs));
+            }
+          }
+          if (alpha <= 0.01) continue;
+          const img = pop.img;
+          const maxW = w * 0.78 * pop.scale;
+          const maxH = h * 0.78 * pop.scale;
+          const ratio = Math.min(maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
+          const dw = img.width * ratio;
+          const dh = img.height * ratio;
+          const enterPop = age < 85 ? 0.92 + (age / 85) * 0.08 : 1;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.translate(w / 2, h / 2);
+          ctx.scale(enterPop, enterPop);
+          ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+          ctx.restore();
+        }
       }
 
       // Optional Lyrics / Subtitle event overlay (drawn cleanly above black screen for dramatic intros!)

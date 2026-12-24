@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import {
   CharacterRecord,
   FnfEvent,
+  ModImageRecord,
   ModRecord,
   ScriptRecord,
   SongRecord,
@@ -57,6 +58,7 @@ function mimeFromExt(path: string): string {
   if (ext === 'png') return 'image/png';
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
   if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
   if (ext === 'xml') return 'application/xml';
   if (ext === 'json') return 'application/json';
   if (ext === 'ogg') return 'audio/ogg';
@@ -212,6 +214,16 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
       const targetPath = script.path && !script.path.startsWith('/') ? script.path : `scripts/${script.fileName}`;
       zip.file(targetPath, asset.blob);
       assetRefs[script.assetId] = targetPath;
+    }
+  }
+
+  for (const img of mod.images || []) {
+    if (!img.assetId) continue;
+    const asset = await getAsset(img.assetId);
+    if (asset) {
+      const targetPath = img.path && !img.path.startsWith('/') ? img.path : `images/${img.fileName}`;
+      zip.file(targetPath, asset.blob);
+      assetRefs[img.assetId] = targetPath;
     }
   }
 
@@ -1142,6 +1154,40 @@ async function importModFromSource(
   }
   const scripts = [...fileScripts, ...chartRefScripts];
 
+  // Detect images in images/ folder (popups, events, dialogue/overlays, etc.)
+  const images: ModImageRecord[] = [];
+  const generalImagePaths = allPaths.filter((p) => {
+    if (!/\.(png|jpg|jpeg|webp|gif)$/i.test(p)) return false;
+    if (!/(^|\/)images\//i.test(p)) return false;
+    if (claimedCharPngs.has(p) || claimedStageImgs.has(p)) return false;
+    if (/(^|\/)images\/(characters?|icons|stages)\//i.test(p)) return false;
+    if (/^note_?assets\.|^notesplashes\.|^hurtnote_?assets\./i.test(p.split('/').pop() || '')) {
+      return false;
+    }
+    return true;
+  });
+
+  for (const imgPath of generalImagePaths) {
+    try {
+      const blob = await readBlob(imgPath);
+      const fileName = imgPath.split('/').pop() || 'image.png';
+      const idx = imgPath.toLowerCase().lastIndexOf('images/');
+      const relFromImages = idx >= 0 ? imgPath.slice(idx + 'images/'.length) : fileName;
+      const nameNoExt = relFromImages.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '');
+      const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(imgPath));
+      images.push({
+        id: makeId('img'),
+        name: nameNoExt,
+        fileName,
+        path: idx >= 0 ? `images/${relFromImages}` : `images/${fileName}`,
+        assetId: saved.id,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // skip unreadable image
+    }
+  }
+
   const importedMod: ModRecord = {
     id: newModId,
     name: modName,
@@ -1153,6 +1199,7 @@ async function importModFromSource(
     characters,
     stages,
     scripts,
+    images,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -1317,6 +1364,73 @@ export async function importScriptsFromFolder(
 
   return {
     nextScripts: Array.from(byPath.values()),
+    addedCount,
+    updatedCount,
+  };
+}
+
+/**
+ * Scans a selected folder (e.g. a mod root or `images/` folder) and imports all PNG/JPG/WebP/GIF images
+ * (excluding character spritesheets, health icons, and stage backgrounds unless placed directly in a subfolder).
+ */
+export async function importImagesFromFolder(
+  modId: string,
+  fileList: FileList | File[],
+  existingImages: ModImageRecord[]
+): Promise<{ nextImages: ModImageRecord[]; addedCount: number; updatedCount: number }> {
+  const files = Array.from(fileList);
+  const rawPaths = files.map((f) => {
+    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+    return rel.replace(/\\/g, '/');
+  });
+  const firstSegs = rawPaths.map((p) => p.split('/')[0]).filter(Boolean);
+  const sharedRoot =
+    firstSegs.length > 0 && firstSegs.every((s) => s === firstSegs[0]) ? firstSegs[0] : '';
+  const keepSharedRoot = sharedRoot ? sharedRoot.toLowerCase() === 'images' : false;
+
+  const byKey = new Map<string, ModImageRecord>();
+  for (const img of existingImages) {
+    byKey.set(img.name.toLowerCase(), img);
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const full = rawPaths[i];
+    if (!/\.(png|jpg|jpeg|webp|gif)$/i.test(full)) continue;
+    // If user selected a whole mod root, prefer images inside images/ (excluding characters/icons/stages)
+    const hasImagesFolder = rawPaths.some((p) => /(^|\/)images\//i.test(p));
+    if (hasImagesFolder && !/(^|\/)images\//i.test(full)) continue;
+    if (/(^|\/)images\/(characters?|icons|stages)\//i.test(full)) continue;
+
+    let relPath =
+      sharedRoot && !keepSharedRoot && full.startsWith(`${sharedRoot}/`)
+        ? full.slice(sharedRoot.length + 1)
+        : full;
+    const imgIdx = relPath.toLowerCase().lastIndexOf('images/');
+    const relFromImages = imgIdx >= 0 ? relPath.slice(imgIdx + 'images/'.length) : relPath;
+    const fileName = relFromImages.split('/').pop() || file.name;
+    const nameNoExt = relFromImages.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '');
+    const saved = await saveAsset(modId, file, fileName, file.type || mimeFromExt(fileName));
+
+    const key = nameNoExt.toLowerCase();
+    if (byKey.has(key)) updatedCount += 1;
+    else addedCount += 1;
+
+    byKey.set(key, {
+      id: byKey.get(key)?.id || makeId('img'),
+      name: nameNoExt,
+      fileName,
+      path: `images/${relFromImages}`,
+      assetId: saved.id,
+      updatedAt: Date.now(),
+    });
+  }
+
+  return {
+    nextImages: Array.from(byKey.values()),
     addedCount,
     updatedCount,
   };

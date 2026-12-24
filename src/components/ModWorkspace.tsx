@@ -14,7 +14,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { CharacterRecord, ModRecord, ScriptRecord, SongRecord, StageRecord } from '../types/fnf';
+import {
+  CharacterRecord,
+  ModImageRecord,
+  ModRecord,
+  ScriptRecord,
+  SongRecord,
+  StageRecord,
+} from '../types/fnf';
 import {
   buildTimingMap,
   countChartNotes,
@@ -30,11 +37,15 @@ import { getModStorageUsage, getPersonalBest, saveAsset } from '../lib/storage';
 import { CharacterStudio } from './CharacterStudio';
 import { StageStudio } from './StageStudio';
 import { ScriptsPanel } from './ScriptsPanel';
+import { ImagesPanel } from './ImagesPanel';
+import { SpritesheetGenerator } from './SpritesheetGenerator';
 import { buildChartRefScripts, slugifySimple } from '../lib/scriptParser';
+
+type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'spritesheet';
 
 interface ModWorkspaceProps {
   mod: ModRecord;
-  initialTab?: 'songs' | 'characters' | 'stages' | 'scripts';
+  initialTab?: WorkspaceTab;
   onBack: () => void;
   onUpdateMod: (updated: ModRecord) => void;
   onDeleteMod: (modId: string) => void;
@@ -53,11 +64,13 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   onEditSong,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'songs' | 'characters' | 'stages' | 'scripts'>(initialTab);
+  const [tab, setTab] = useState<WorkspaceTab>(initialTab);
   const [storageBytes, setStorageBytes] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [skinPanelOpen, setSkinPanelOpen] = useState(false);
+  const [spritesheetTargetCharId, setSpritesheetTargetCharId] = useState<string | null>(null);
+  const [focusedCharId, setFocusedCharId] = useState<string | null>(null);
 
   const chartInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -303,6 +316,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     onUpdateMod({ ...mod, scripts, updatedAt: Date.now() });
   };
 
+  const handleSaveImages = (images: ModImageRecord[]) => {
+    onUpdateMod({ ...mod, images, updatedAt: Date.now() });
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 pb-24 md:pb-12">
       {/* Hidden inputs */}
@@ -393,13 +410,15 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       </div>
 
       {/* Segmented Workspace Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#15171e] border border-[#272b36]">
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#15171e] border border-[#272b36]">
         {(
           [
             { id: 'songs', label: `Songs (${mod.songs.length})` },
             { id: 'characters', label: `Characters (${mod.characters.length})` },
             { id: 'stages', label: `Stages (${mod.stages.length})` },
             { id: 'scripts', label: `Scripts (${mod.scripts?.length || 0})` },
+            { id: 'images', label: `Images (${mod.images?.length || 0})` },
+            { id: 'spritesheet', label: 'Spritesheet Maker' },
           ] as const
         ).map((item) => (
           <button
@@ -772,6 +791,11 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         <CharacterStudio
           modId={mod.id}
           characters={mod.characters}
+          selectedCharacterId={focusedCharId}
+          onOpenSpritesheetGenerator={(charId) => {
+            setSpritesheetTargetCharId(charId || null);
+            setTab('spritesheet');
+          }}
           onSaveCharacters={handleSaveCharacters}
           onToast={onToast}
         />
@@ -793,6 +817,29 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
           modId={mod.id}
           scripts={mod.scripts || []}
           onSaveScripts={handleSaveScripts}
+          onToast={onToast}
+        />
+      )}
+
+      {tab === 'images' && (
+        <ImagesPanel
+          modId={mod.id}
+          images={mod.images || []}
+          onSaveImages={handleSaveImages}
+          onToast={onToast}
+        />
+      )}
+
+      {tab === 'spritesheet' && (
+        <SpritesheetGenerator
+          modId={mod.id}
+          characters={mod.characters}
+          defaultTargetCharacterId={spritesheetTargetCharId}
+          onApplyCharacter={(nextCharacters, selectedCharId) => {
+            handleSaveCharacters(nextCharacters);
+            setFocusedCharId(selectedCharId);
+            setTab('characters');
+          }}
           onToast={onToast}
         />
       )}

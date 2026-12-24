@@ -33,6 +33,7 @@ import {
   FnfEvent,
   FnfSection,
   FnfSongData,
+  ModImageRecord,
   NOTE_COLORS,
   NOTE_LABELS,
   NoteLane,
@@ -66,6 +67,7 @@ interface ChartEditorProps {
   playerChar?: CharacterRecord;
   opponentChar?: CharacterRecord;
   gfChar?: CharacterRecord;
+  modImages?: ModImageRecord[];
   settings: PlayerSettings;
   onUpdateSong: (updated: SongRecord) => void;
   onPlaytest: (song: SongRecord, fromMs: number) => void;
@@ -84,6 +86,8 @@ const BUILTIN_EVENTS = [
   'Play Animation',
   'Change Character',
   'Black Screen',
+  'Image Popup',
+  'Hide Image',
   'Fade In',
   'Fade Out',
   'Screen Fade',
@@ -108,6 +112,8 @@ const EVENT_VALUE_HINTS: Record<string, [string, string]> = {
   'Play Animation': ['Anim name (e.g. hey)', 'bf | dad | gf'],
   'Change Character': ['bf | dad | gf', 'Character name'],
   'Black Screen': ['1=on / 0=off / blank=toggle', 'Duration (sec) or camGame'],
+  'Image Popup': ['Image name (in images/)', 'Duration (sec) or stay'],
+  'Hide Image': ['(clears popup image)', ''],
   'Fade In': ['Duration (sec)', 'Color (default 000000)'],
   'Fade Out': ['Duration (sec)', 'Color (default 000000)'],
   'Screen Fade': ['Color (e.g. 000000)', 'in/out, duration (sec)'],
@@ -129,6 +135,90 @@ const EVENT_VALUE_HINTS: Record<string, [string, string]> = {
   'Alt Idle Animation': ['bf | dad | gf', 'Alt suffix (e.g. -alt)'],
   'Hey!': ['bf | gf | both', 'Duration (sec)'],
 };
+
+function getEventHints(name: string): [string, string] {
+  if (EVENT_VALUE_HINTS[name]) return EVENT_VALUE_HINTS[name];
+  const lower = name.trim().toLowerCase();
+  const compact = lower.replace(/[\s_-]+/g, '');
+  if (compact.includes('blackscreen') || lower.includes('black screen')) {
+    return EVENT_VALUE_HINTS['Black Screen'];
+  }
+  if (
+    compact.includes('imagepopup') ||
+    lower.includes('image popup') ||
+    lower.includes('image flash') ||
+    lower.includes('show image') ||
+    lower.includes('popup image') ||
+    lower.includes('jumpscare')
+  ) {
+    return EVENT_VALUE_HINTS['Image Popup'];
+  }
+  if (lower.includes('hide image') || lower.includes('clear image')) {
+    return EVENT_VALUE_HINTS['Hide Image'];
+  }
+  const foundKey = Object.keys(EVENT_VALUE_HINTS).find((k) => k.toLowerCase() === lower);
+  return foundKey ? EVENT_VALUE_HINTS[foundKey] : ['Value 1', 'Value 2'];
+}
+
+function getEventHelpInfo(name: string): {
+  summary: string;
+  presets?: Array<{ label: string; v1: string; v2: string }>;
+  isImagePicker?: boolean;
+} | null {
+  const lower = name.trim().toLowerCase();
+  const compact = lower.replace(/[\s_-]+/g, '');
+  if (compact.includes('blackscreen') || lower.includes('black screen') || lower.includes('blackout')) {
+    return {
+      summary:
+        'Value 1: 1 / on = show, 0 / off = hide, blank = toggle, or hex color (FFFFFF). Value 2: fade seconds (0 = instant) and/or camGame (behind arrows).',
+      presets: [
+        { label: 'On (1)', v1: '1', v2: '' },
+        { label: 'Off (0)', v1: '0', v2: '' },
+        { label: 'Toggle', v1: '', v2: '' },
+        { label: 'Fade Out (0.6s)', v1: '1', v2: '0.6' },
+        { label: 'Behind Notes', v1: '1', v2: 'camGame' },
+      ],
+    };
+  }
+  if (
+    compact.includes('imagepopup') ||
+    lower.includes('image popup') ||
+    lower.includes('image flash') ||
+    lower.includes('show image') ||
+    lower.includes('popup image') ||
+    lower.includes('jumpscare')
+  ) {
+    return {
+      summary:
+        'Value 1: image name from images/ (without .png, e.g. warning or popups/scare). Value 2: duration in seconds (default 1.2) or stay.',
+      isImagePicker: true,
+    };
+  }
+  if (lower.includes('hide image') || lower.includes('clear image')) {
+    return { summary: 'Immediately hides any popup image currently shown on screen.' };
+  }
+  if (lower === 'fade in' || lower === 'fade out') {
+    return {
+      summary: 'Value 1: fade duration in seconds (e.g. 0.8). Value 2: hex color (default 000000).',
+    };
+  }
+  if (lower.includes('camera flash') || lower === 'flash') {
+    return {
+      summary: 'Value 1: flash color (e.g. FFFFFF or FF0000). Value 2: flash duration in seconds (e.g. 0.45).',
+    };
+  }
+  if (lower.includes('cinema') || lower.includes('letterbox')) {
+    return {
+      summary: 'Value 1: 1 = show letterbox bars, 0 = hide, or custom height ratio (e.g. 0.14).',
+    };
+  }
+  if (lower.includes('lyric') || lower.includes('subtitle')) {
+    return {
+      summary: 'Value 1: text to display (leave blank to clear). Value 2: duration in seconds (optional).',
+    };
+  }
+  return null;
+}
 
 const STEP_HEIGHT_PX = 38;
 const RULER_WIDTH_PX = 52;
@@ -170,6 +260,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   playerChar,
   opponentChar,
   gfChar,
+  modImages = [],
   settings,
   onUpdateSong,
   onPlaytest,
@@ -2572,17 +2663,61 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
                 type="text"
                 value={evVal1}
                 onChange={(e) => setEvVal1(e.target.value)}
-                placeholder={EVENT_VALUE_HINTS[evName]?.[0] || 'Value 1'}
+                placeholder={getEventHints(evName)[0]}
                 className="px-2.5 py-1.5 rounded-lg bg-[#15171e] border border-[#272b36] text-xs font-mono text-[#f2f4f8]"
               />
               <input
                 type="text"
                 value={evVal2}
                 onChange={(e) => setEvVal2(e.target.value)}
-                placeholder={EVENT_VALUE_HINTS[evName]?.[1] || 'Value 2'}
+                placeholder={getEventHints(evName)[1]}
                 className="px-2.5 py-1.5 rounded-lg bg-[#15171e] border border-[#272b36] text-xs font-mono text-[#f2f4f8]"
               />
             </div>
+            {(() => {
+              const help = getEventHelpInfo(evName);
+              if (!help) return null;
+              return (
+                <div className="rounded-lg bg-[#15171e] border border-[#272b36] p-2 space-y-1.5">
+                  <p className="text-[11px] text-[#939aab] leading-relaxed">{help.summary}</p>
+                  {help.presets && (
+                    <div className="flex flex-wrap gap-1">
+                      {help.presets.map((p) => (
+                        <button
+                          key={`add_preset_${p.label}`}
+                          type="button"
+                          onClick={() => {
+                            setEvVal1(p.v1);
+                            setEvVal2(p.v2);
+                          }}
+                          className="px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] border border-[#272b36] text-[10px] font-mono text-[#f2f4f8]"
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {help.isImagePicker && modImages.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {modImages.map((img) => (
+                        <button
+                          key={`add_img_${img.id}`}
+                          type="button"
+                          onClick={() => setEvVal1(img.name)}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                            evVal1 === img.name
+                              ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#f59e0b]'
+                              : 'bg-[#1c1f29] border-[#272b36] text-[#c8cedb] hover:border-[#f59e0b]'
+                          }`}
+                        >
+                          {img.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <div className="flex gap-1.5">
               <button
                 type="button"
@@ -2688,17 +2823,59 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
                 type="text"
                 value={chart.events[editingEventIdx].value1}
                 onChange={(e) => updateEventAt(editingEventIdx, { value1: e.target.value })}
-                placeholder="Value 1"
+                placeholder={getEventHints(chart.events[editingEventIdx].name)[0]}
                 className="px-2.5 py-1.5 rounded-lg bg-[#15171e] border border-[#272b36] text-xs font-mono text-[#f2f4f8]"
               />
               <input
                 type="text"
                 value={chart.events[editingEventIdx].value2}
                 onChange={(e) => updateEventAt(editingEventIdx, { value2: e.target.value })}
-                placeholder="Value 2"
+                placeholder={getEventHints(chart.events[editingEventIdx].name)[1]}
                 className="px-2.5 py-1.5 rounded-lg bg-[#15171e] border border-[#272b36] text-xs font-mono text-[#f2f4f8]"
               />
             </div>
+            {(() => {
+              const ev = chart.events![editingEventIdx];
+              const help = getEventHelpInfo(ev.name);
+              if (!help) return null;
+              return (
+                <div className="rounded-lg bg-[#15171e] border border-[#272b36] p-2 space-y-1.5">
+                  <p className="text-[11px] text-[#939aab] leading-relaxed">{help.summary}</p>
+                  {help.presets && (
+                    <div className="flex flex-wrap gap-1">
+                      {help.presets.map((p) => (
+                        <button
+                          key={`ed_preset_${p.label}`}
+                          type="button"
+                          onClick={() => updateEventAt(editingEventIdx, { value1: p.v1, value2: p.v2 })}
+                          className="px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] border border-[#272b36] text-[10px] font-mono text-[#f2f4f8]"
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {help.isImagePicker && modImages.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {modImages.map((img) => (
+                        <button
+                          key={`ed_img_${img.id}`}
+                          type="button"
+                          onClick={() => updateEventAt(editingEventIdx, { value1: img.name })}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                            ev.value1 === img.name
+                              ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#f59e0b]'
+                              : 'bg-[#1c1f29] border-[#272b36] text-[#c8cedb] hover:border-[#f59e0b]'
+                          }`}
+                        >
+                          {img.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <label className="flex items-center justify-between gap-2 text-[11px] text-[#939aab]">
               <span>Time (ms)</span>
               <input
@@ -3318,19 +3495,69 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             type="text"
             value={evVal1}
             onChange={(e) => setEvVal1(e.target.value)}
-            placeholder={EVENT_VALUE_HINTS[evName]?.[0] || 'Value 1'}
-            className="min-h-[34px] px-2.5 rounded-lg bg-[#0d0e12] border border-[#272b36] text-xs font-mono text-[#f2f4f8] w-36"
+            placeholder={getEventHints(evName)[0]}
+            className="min-h-[34px] px-2.5 rounded-lg bg-[#0d0e12] border border-[#272b36] text-xs font-mono text-[#f2f4f8] w-44"
           />
           <input
             type="text"
             value={evVal2}
             onChange={(e) => setEvVal2(e.target.value)}
-            placeholder={EVENT_VALUE_HINTS[evName]?.[1] || 'Value 2'}
-            className="min-h-[34px] px-2.5 rounded-lg bg-[#0d0e12] border border-[#272b36] text-xs font-mono text-[#f2f4f8] w-36"
+            placeholder={getEventHints(evName)[1]}
+            className="min-h-[34px] px-2.5 rounded-lg bg-[#0d0e12] border border-[#272b36] text-xs font-mono text-[#f2f4f8] w-44"
           />
           <span className="text-[11px] text-[#939aab] hidden md:inline">
             Click grid to place · Right-click marker to remove
           </span>
+          {(() => {
+            const help = getEventHelpInfo(evName);
+            if (!help) return null;
+            return (
+              <div className="w-full pt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#939aab] border-t border-[#272b36]/70">
+                <span>{help.summary}</span>
+                {help.presets && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {help.presets.map((p) => (
+                      <button
+                        key={`bar_preset_${p.label}`}
+                        type="button"
+                        onClick={() => {
+                          setEvVal1(p.v1);
+                          setEvVal2(p.v2);
+                        }}
+                        className="px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] border border-[#272b36] text-[10px] font-mono text-[#f2f4f8]"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {help.isImagePicker && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {modImages.length > 0 ? (
+                      modImages.map((img) => (
+                        <button
+                          key={`bar_img_${img.id}`}
+                          type="button"
+                          onClick={() => setEvVal1(img.name)}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                            evVal1 === img.name
+                              ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#f59e0b]'
+                              : 'bg-[#1c1f29] border-[#272b36] text-[#c8cedb] hover:border-[#f59e0b]'
+                          }`}
+                        >
+                          {img.name}
+                        </button>
+                      ))
+                    ) : (
+                      <span className="text-[#f59e0b]">
+                        No images detected yet — add PNGs in the mod&apos;s Images tab.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

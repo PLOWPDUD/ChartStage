@@ -222,6 +222,15 @@ export interface ScriptRecord {
   updatedAt: number;
 }
 
+export interface ModImageRecord {
+  id: string;
+  name: string;
+  fileName: string;
+  path: string;
+  assetId: string;
+  updatedAt: number;
+}
+
 export interface ModRecord {
   id: string;
   name: string;
@@ -233,6 +242,7 @@ export interface ModRecord {
   characters: CharacterRecord[];
   stages: StageRecord[];
   scripts?: ScriptRecord[];
+  images?: ModImageRecord[];
   noteSkinAssetId?: string;
   noteSkinFileName?: string;
   noteSkinXmlAssetId?: string;

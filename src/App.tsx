@@ -379,6 +379,7 @@ export default function App() {
           gfChar={gfChar}
           modCharacters={activeMod?.characters}
           modStages={activeMod?.stages}
+          modImages={activeMod?.images}
           stage={activeStage}
           noteSkinAssetId={activeMod?.noteSkinAssetId}
           noteSkinXmlAssetId={activeMod?.noteSkinXmlAssetId}
@@ -744,6 +745,7 @@ export default function App() {
               playerChar={playerChar}
               opponentChar={opponentChar}
               gfChar={gfChar}
+              modImages={activeMod.images}
               settings={settings}
               onUpdateSong={handleUpdateSongInMod}
               onPlaytest={(s, fromMs) => startPlay(s, fromMs)}

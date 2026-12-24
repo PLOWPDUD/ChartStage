@@ -8,6 +8,7 @@ import {
   FileCode2,
   Layers,
   Save,
+  Sparkles,
 } from 'lucide-react';
 import {
   ANIMATION_LABELS,
@@ -40,6 +41,8 @@ import { SparrowFrameThumb } from './SparrowFrameThumb';
 interface CharacterStudioProps {
   modId: string;
   characters: CharacterRecord[];
+  selectedCharacterId?: string | null;
+  onOpenSpritesheetGenerator?: (characterId?: string | null) => void;
   onSaveCharacters: (next: CharacterRecord[]) => void;
   onToast: (message: string, tone?: 'ok' | 'error') => void;
 }
@@ -106,11 +109,17 @@ const SignedNumberInput: React.FC<{
 export const CharacterStudio: React.FC<CharacterStudioProps> = ({
   modId,
   characters,
+  selectedCharacterId,
+  onOpenSpritesheetGenerator,
   onSaveCharacters,
   onToast,
 }) => {
-  const [selectedId, setSelectedId] = useState<string | null>(characters[0]?.id || null);
-  const [draft, setDraft] = useState<CharacterRecord | null>(characters[0] || null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    selectedCharacterId || characters[0]?.id || null
+  );
+  const [draft, setDraft] = useState<CharacterRecord | null>(
+    characters.find((c) => c.id === selectedCharacterId) || characters[0] || null
+  );
   const [activeAnim, setActiveAnim] = useState<AnimationName>('idle');
   const [onionSkin, setOnionSkin] = useState(true);
   const [beatBop, setBeatBop] = useState(true);
@@ -146,7 +155,21 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
   const winIconInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
+  const lastExternalSelectedIdRef = useRef<string | null | undefined>(selectedCharacterId);
+
   useEffect(() => {
+    if (selectedCharacterId && selectedCharacterId !== lastExternalSelectedIdRef.current) {
+      lastExternalSelectedIdRef.current = selectedCharacterId;
+      const hit = characters.find((c) => c.id === selectedCharacterId);
+      if (hit) {
+        setSelectedId(hit.id);
+        setDraft(hit);
+        return;
+      }
+    }
+    if (!selectedCharacterId) {
+      lastExternalSelectedIdRef.current = selectedCharacterId;
+    }
     if (!selectedId && characters.length > 0) {
       setSelectedId(characters[0].id);
       setDraft(characters[0]);
@@ -155,7 +178,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
       setSelectedId(next?.id || null);
       setDraft(next);
     }
-  }, [characters, selectedId]);
+  }, [characters, selectedId, selectedCharacterId]);
 
   // Only reload binary assets when asset IDs or source mode actually change
   const assetKey = draft
@@ -647,28 +670,52 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
             Import FNF Sparrow XML atlases, grid sprite sheets, or multi-image frame sequences.
           </p>
         </div>
-        <button
-          onClick={createCharacter}
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          New Character
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenSpritesheetGenerator && (
+            <button
+              type="button"
+              onClick={() => onOpenSpritesheetGenerator(draft?.id || null)}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#272b36] text-xs font-medium flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-4 h-4 text-[#ff4655]" />
+              Spritesheet &amp; XML Generator
+            </button>
+          )}
+          <button
+            onClick={createCharacter}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            New Character
+          </button>
+        </div>
       </div>
 
       {characters.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#373c4b] bg-[#15171e]/60 px-6 py-14 text-center">
           <p className="font-display text-lg font-semibold">No characters yet</p>
           <p className="text-sm text-[#939aab] mt-1 max-w-md mx-auto">
-            Songs still play with minimal silhouette performers until you add custom sprites.
+            Songs still play with minimal silhouette performers until you add custom sprites or build a Sparrow atlas from images.
           </p>
-          <button
-            onClick={createCharacter}
-            className="mt-5 min-h-[44px] px-4 py-2 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#272b36] text-sm font-medium inline-flex items-center gap-2"
-          >
-            <Plus className="w-4 h-4" />
-            Create First Character
-          </button>
+          <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+            <button
+              onClick={createCharacter}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#272b36] text-sm font-medium inline-flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              Create First Character
+            </button>
+            {onOpenSpritesheetGenerator && (
+              <button
+                type="button"
+                onClick={() => onOpenSpritesheetGenerator(null)}
+                className="min-h-[44px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-sm font-semibold inline-flex items-center gap-2"
+              >
+                <Sparkles className="w-4 h-4" />
+                Build Sheet + XML from Images
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1024,6 +1071,20 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
                       </span>
                       <span className="text-[#939aab] shrink-0">XML</span>
                     </button>
+
+                    {onOpenSpritesheetGenerator && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSpritesheetGenerator(draft.id)}
+                        className="w-full min-h-[42px] px-3 rounded-lg bg-[#1c1f29] hover:bg-[#252936] border border-[#373c4b] flex items-center justify-between gap-2 text-xs text-[#f2f4f8]"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Sparkles className="w-4 h-4 text-[#ff4655] shrink-0" />
+                          <span className="truncate">Build Sheet + XML from Images</span>
+                        </span>
+                        <span className="text-[#939aab] shrink-0">Generator</span>
+                      </button>
+                    )}
 
                     <button
                       onClick={() => iconInputRef.current?.click()}
