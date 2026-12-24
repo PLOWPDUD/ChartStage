@@ -26,6 +26,7 @@ import {
   BoxSelect,
   Users,
   ClipboardPaste,
+  Magnet,
 } from 'lucide-react';
 import {
   CharacterRecord,
@@ -192,6 +193,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const [noteTypeBrush, setNoteTypeBrush] = useState<string>(''); // '' = Normal
   const [customNoteTypeMode, setCustomNoteTypeMode] = useState(false);
   const [stepSnap, setStepSnap] = useState<number>(1);
+  const [freeMove, setFreeMove] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [recordMode, setRecordMode] = useState(false);
   const [showCharPreview, setShowCharPreview] = useState(false);
@@ -262,6 +264,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const zoomRef = useRef(zoom);
   const chartWidthPctRef = useRef(chartWidthPct);
   const stepSnapRef = useRef(stepSnap);
+  const freeMoveRef = useRef(freeMove);
   const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const dragSustainRef = useRef<{
@@ -297,6 +300,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   zoomRef.current = zoom;
   chartWidthPctRef.current = chartWidthPct;
   stepSnapRef.current = stepSnap;
+  freeMoveRef.current = freeMove;
 
   const setSelectedNote = (sel: { secIdx: number; noteIdx: number } | null) => {
     selectedNoteRef.current = sel;
@@ -1069,7 +1073,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             const dir = e.key === 'ArrowDown' ? 1 : -1;
             const snap = stepSnapRef.current;
             let nextMs = selNote[0];
-            if (e.altKey || snap === 0) {
+            if (e.altKey || snap === 0 || freeMoveRef.current) {
               nextMs = Math.max(0, selNote[0] + dir * (e.altKey ? 5 : 15));
             } else {
               const curStep = timeToStep(selNote[0], timingRef.current);
@@ -1095,7 +1099,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, recordMode, stepSnap, settings.keybinds, settings.altKeybinds]);
+  }, [isPlaying, recordMode, stepSnap, freeMove, settings.keybinds, settings.altKeybinds]);
 
   // Helper: convert canvas coordinates to (timeMs, dataLane 0..7)
   const canvasPointToNote = (clientX: number, clientY: number, bypassSnap = false) => {
@@ -1156,7 +1160,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     const playheadY = rect.height * 0.28;
     const currentStep = timeToStep(currentMsRef.current, timingRef.current);
     const rawStep = Math.max(0, currentStep + (py - playheadY) / stepH - drag.grabOffsetStep);
-    const activeSnap = altKey ? 0 : stepSnapRef.current;
+    const activeSnap = altKey || freeMoveRef.current ? 0 : stepSnapRef.current;
     const targetStep = activeSnap > 0 ? Math.max(0, Math.round(rawStep / activeSnap) * activeSnap) : rawStep;
     const targetTimeMs = stepToTime(targetStep, timingRef.current);
 
@@ -1433,7 +1437,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         const pt = canvasPointToNote(e.clientX, e.clientY, true);
         if (!pt) return;
         const rawDeltaStep = pt.exactStep - grpDrag.startStep;
-        const activeSnap = e.altKey ? 0 : stepSnapRef.current;
+        const activeSnap = e.altKey || freeMoveRef.current ? 0 : stepSnapRef.current;
         const deltaStep = activeSnap > 0 ? Math.round(rawDeltaStep / activeSnap) * activeSnap : rawDeltaStep;
         const deltaLane = pt.data - grpDrag.startLane;
 
@@ -2968,7 +2972,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           </button>
           <button
             onClick={() => setTool('move')}
-            title="Drag any note anywhere across lanes & time (hold Alt for unsnapped free move)"
+            title="Drag any note anywhere across lanes & time (toggle Free Move or hold Alt to bypass snap)"
             className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               tool === 'move' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
             }`}
@@ -3175,6 +3179,21 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           </select>
 
           <button
+            type="button"
+            onClick={() => setFreeMove((v) => !v)}
+            title="Free Move: drag or nudge notes anywhere without snapping to the grid (placement snap stays unchanged)"
+            aria-pressed={freeMove}
+            className={`min-h-[40px] px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              freeMove
+                ? 'bg-[#06b6d4]/15 border-[#06b6d4] text-[#22d3ee]'
+                : 'bg-[#0d0e12] border-[#272b36] text-[#939aab] hover:text-[#f2f4f8]'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">{freeMove ? 'Free Move' : 'Snap Move'}</span>
+          </button>
+
+          <button
             onClick={handleSave}
             className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               hasChanges
@@ -3195,6 +3214,46 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Move Mode Strip (shown when Move tool is active) */}
+      {tool === 'move' && (
+        <div className="px-3 sm:px-5 py-2 border-b border-[#272b36] bg-[#13151d] flex flex-wrap items-center gap-2.5 shrink-0">
+          <span className="text-[11px] font-semibold text-[#c8cedb] flex items-center gap-1.5 shrink-0">
+            <Move className="w-3.5 h-3.5 text-[#06b6d4]" />
+            Move Mode:
+          </span>
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0d0e12] border border-[#272b36]">
+            <button
+              type="button"
+              onClick={() => setFreeMove(false)}
+              className={`min-h-[30px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                !freeMove
+                  ? 'bg-[#1c1f29] text-[#f2f4f8]'
+                  : 'text-[#939aab] hover:text-[#f2f4f8]'
+              }`}
+            >
+              <Magnet className="w-3 h-3" />
+              Snap to Grid
+            </button>
+            <button
+              type="button"
+              onClick={() => setFreeMove(true)}
+              className={`min-h-[30px] px-2.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                freeMove
+                  ? 'bg-[#06b6d4]/20 text-[#22d3ee]'
+                  : 'text-[#939aab] hover:text-[#f2f4f8]'
+              }`}
+            >
+              Free Move (Unsnapped)
+            </button>
+          </div>
+          <span className="text-[11px] text-[#939aab]">
+            {freeMove
+              ? 'Drag or nudge notes smoothly to any exact millisecond without snapping.'
+              : 'Notes snap to the current grid step when moved (or hold Alt to free move temporarily).'}
+          </span>
+        </div>
+      )}
 
       {/* Event Placement Strip (shown when Event tool is active) */}
       {tool === 'event' && (

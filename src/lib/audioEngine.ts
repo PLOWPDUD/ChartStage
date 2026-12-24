@@ -231,7 +231,9 @@ export class RhythmAudioEngine {
   }
 
   /** Crisp percussive hitsound for note taps / editor preview */
-  public playHitsound(): void {
+  public playHitsound(volume = 0.7): void {
+    const clamped = Math.max(0, Math.min(1, volume));
+    if (clamped <= 0.001) return;
     try {
       const ctx = this.ensureContext();
       const osc = ctx.createOscillator();
@@ -239,7 +241,7 @@ export class RhythmAudioEngine {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(1600, ctx.currentTime);
       osc.frequency.exponentialRampToValueAtTime(620, ctx.currentTime + 0.028);
-      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      gain.gain.setValueAtTime(clamped * 0.2, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.032);
       osc.connect(gain);
       gain.connect(ctx.destination);

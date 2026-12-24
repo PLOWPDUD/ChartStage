@@ -13,14 +13,30 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   middlescroll: false,
   ghostTapping: true,
   botplay: false,
+  noFail: false,
+  skipCountdown: false,
+  autoPause: true,
+  scrollSpeedOverride: 0,
+  noteSplashes: true,
+  laneBgOpacity: 0.36,
+  stageDim: 0,
+  cameraZooms: true,
+  flashingLights: true,
+  opponentNotes: true,
+  sustainOpacity: 0.7,
+  showJudgements: true,
+  showTimingMs: true,
   audioOffsetMs: 0,
   instVolume: 0.85,
   voicesVolume: 0.9,
   hitsounds: false,
+  hitsoundVolume: 0.7,
+  muteVoicesOnMiss: true,
   metronome: false,
   showWaveform: true,
   waveformSource: 'inst',
   touchControls: 'auto',
+  touchPadSize: 'normal',
   keybinds: ['KeyA', 'KeyS', 'KeyW', 'KeyD'],
   altKeybinds: ['ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight'],
 };
@@ -187,6 +203,12 @@ export function loadSettings(): PlayerSettings {
         parsed.waveformSource === 'both'
           ? parsed.waveformSource
           : DEFAULT_SETTINGS.waveformSource,
+      touchPadSize:
+        parsed.touchPadSize === 'compact' ||
+        parsed.touchPadSize === 'normal' ||
+        parsed.touchPadSize === 'large'
+          ? parsed.touchPadSize
+          : DEFAULT_SETTINGS.touchPadSize,
       keybinds:
         Array.isArray(parsed.keybinds) && parsed.keybinds.length === 4
           ? (parsed.keybinds as [string, string, string, string])
@@ -255,6 +277,14 @@ export function savePersonalBest(
     }
   }
   return isNewBest;
+}
+
+export function clearPersonalBests(): void {
+  try {
+    localStorage.removeItem(SCORES_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function getModStorageUsage(modId: string): Promise<number> {

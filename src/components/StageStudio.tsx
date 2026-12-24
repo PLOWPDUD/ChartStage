@@ -1,8 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Image as ImageIcon } from 'lucide-react';
+import { Download, Plus, Trash2, Image as ImageIcon } from 'lucide-react';
 import { StageRecord } from '../types/fnf';
 import { makeId } from '../lib/fnfParser';
-import { getAssetObjectUrl, saveAsset } from '../lib/storage';
+import { getAsset, getAssetObjectUrl, saveAsset } from '../lib/storage';
+import { triggerDownload } from '../lib/modArchive';
+import {
+  buildStageTemplateJson,
+  buildStageTemplateLua,
+  computeStageLayoutFromImage,
+  ImageDimensions,
+  measureImageBlob,
+  slugifyStageName,
+} from '../lib/stageTemplate';
 
 interface StageStudioProps {
   modId: string;
@@ -23,6 +32,7 @@ export const StageStudio: React.FC<StageStudioProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(stages[0]?.id || null);
   const [bgUrl, setBgUrl] = useState<string | null>(null);
+  const [bgDims, setBgDims] = useState<ImageDimensions | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const dragWhoRef = useRef<'opponent' | 'player' | 'gf' | null>(null);
@@ -58,9 +68,20 @@ export const StageStudio: React.FC<StageStudioProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    setBgDims(null);
     getAssetObjectUrl(active?.bgAssetId).then((url) => {
       if (!cancelled) setBgUrl(url);
     });
+    if (active?.bgAssetId) {
+      getAsset(active.bgAssetId)
+        .then((asset) => (asset ? measureImageBlob(asset.blob) : null))
+        .then((dims) => {
+          if (!cancelled) setBgDims(dims);
+        })
+        .catch(() => {
+          if (!cancelled) setBgDims(null);
+        });
+    }
     return () => {
       cancelled = true;
     };
@@ -98,8 +119,45 @@ export const StageStudio: React.FC<StageStudioProps> = ({
   const handleUploadBg = async (file?: File) => {
     if (!file || !active) return;
     const saved = await saveAsset(modId, file, file.name, file.type || 'image/png');
-    updateActive({ bgAssetId: saved.id, bgFileName: file.name });
-    onToast(`Imported background: ${file.name}`);
+    const dims = await measureImageBlob(file);
+    setBgDims(dims);
+
+    const hasExistingDefs = Boolean(active.jsonFileName || active.luaFileName);
+    const stageSlug = slugifyStageName(active.name || file.name.replace(/\.(png|jpg|jpeg|webp)$/i, ''));
+    const patch: Partial<StageRecord> = {
+      bgAssetId: saved.id,
+      bgFileName: file.name,
+    };
+
+    if (!hasExistingDefs) {
+      Object.assign(patch, computeStageLayoutFromImage(dims));
+      patch.jsonFileName = `${stageSlug}.json`;
+      patch.luaFileName = `${stageSlug}.lua`;
+      onToast(
+        dims
+          ? `Imported ${file.name} (${dims.width}×${dims.height}) & generated template JSON/Lua`
+          : `Imported ${file.name} & generated template JSON/Lua`
+      );
+    } else {
+      onToast(`Imported background: ${file.name}`);
+    }
+    updateActive(patch);
+  };
+
+  const downloadStageJson = () => {
+    if (!active) return;
+    const slug = slugifyStageName(active.name);
+    const json = buildStageTemplateJson(active, bgDims);
+    triggerDownload(new Blob([json], { type: 'application/json' }), active.jsonFileName || `${slug}.json`);
+    onToast(`Downloaded ${active.jsonFileName || `${slug}.json`}`);
+  };
+
+  const downloadStageLua = () => {
+    if (!active) return;
+    const slug = slugifyStageName(active.name);
+    const lua = buildStageTemplateLua(active, bgDims);
+    triggerDownload(new Blob([lua], { type: 'text/plain' }), active.luaFileName || `${slug}.lua`);
+    onToast(`Downloaded ${active.luaFileName || `${slug}.lua`}`);
   };
 
   const removeStage = (id: string) => {
@@ -444,6 +502,32 @@ export const StageStudio: React.FC<StageStudioProps> = ({
                     className="mt-2 w-full accent-[#ec4899]"
                   />
                 </label>
+
+                <div className="sm:col-span-2 pt-3 border-t border-[#272b36] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-[#939aab] font-mono tabular-nums">
+                    {bgDims ? `Image: ${bgDims.width}×${bgDims.height}` : 'Default 1280×720 template'}
+                    {(active.jsonFileName || active.luaFileName) &&
+                      ` · ${active.jsonFileName || `${slugifyStageName(active.name)}.json`} + ${active.luaFileName || `${slugifyStageName(active.name)}.lua`}`}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={downloadStageJson}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#0d0e12] hover:bg-[#1c1f29] border border-[#272b36] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#06b6d4]" />
+                      Template JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadStageLua}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#0d0e12] hover:bg-[#1c1f29] border border-[#272b36] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#d946ef]" />
+                      Template Lua
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}

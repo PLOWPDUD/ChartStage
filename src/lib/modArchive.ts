@@ -28,6 +28,12 @@ import {
   parseScriptFile,
 } from './scriptParser';
 import { getAsset, saveAsset, saveMod } from './storage';
+import {
+  buildStageTemplateJson,
+  buildStageTemplateLua,
+  computeStageLayoutFromImage,
+  measureImageBlob,
+} from './stageTemplate';
 
 function slugify(value: string): string {
   return (
@@ -178,14 +184,25 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
 
   for (const stage of mod.stages) {
     const stageSlug = slugify(stage.name);
+    let imgDims: { width: number; height: number } | null = null;
     if (stage.bgAssetId) {
       const asset = await getAsset(stage.bgAssetId);
       if (asset) {
         const path = `images/stages/${stageSlug}.${getExt(stage.bgFileName, 'png')}`;
         zip.file(path, asset.blob);
         assetRefs[stage.bgAssetId] = path;
+        imgDims = await measureImageBlob(asset.blob);
       }
     }
+    // Always include fitted Psych Engine stage JSON & Lua templates so image-only stages work out of the box
+    zip.file(
+      `stages/${stageSlug}.json`,
+      buildStageTemplateJson({ ...stage, bgFileName: `${stageSlug}.${getExt(stage.bgFileName, 'png')}` }, imgDims)
+    );
+    zip.file(
+      `stages/${stageSlug}.lua`,
+      buildStageTemplateLua({ ...stage, bgFileName: `${stageSlug}.${getExt(stage.bgFileName, 'png')}` }, imgDims)
+    );
   }
 
   for (const script of mod.scripts || []) {
@@ -985,23 +1002,28 @@ async function importModFromSource(
   for (const imgPath of stageImgs) {
     const fileName = imgPath.split('/').pop()!;
     const name = fileName.replace(/\.(png|jpg|jpeg|webp)$/i, '');
+    const stageSlug = slugify(name);
     const blob = await readBlob(imgPath);
     const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(imgPath));
+    const dims = await measureImageBlob(blob);
+    const layout = computeStageLayoutFromImage(dims);
     stages.push({
       id: makeId('stage'),
       name,
       bgAssetId: saved.id,
       bgFileName: fileName,
-      cameraZoom: 1,
+      jsonFileName: `${stageSlug}.json`,
+      luaFileName: `${stageSlug}.lua`,
+      cameraZoom: layout.cameraZoom,
       bgTint: '#0d0e12',
       scrimOpacity: 0.28,
-      floorYRatio: 0.82,
-      playerXRatio: 0.72,
-      playerYRatio: 0.82,
-      opponentXRatio: 0.28,
-      opponentYRatio: 0.82,
-      gfXRatio: 0.5,
-      gfYRatio: 0.78,
+      floorYRatio: layout.floorYRatio,
+      playerXRatio: layout.playerXRatio,
+      playerYRatio: layout.playerYRatio,
+      opponentXRatio: layout.opponentXRatio,
+      opponentYRatio: layout.opponentYRatio,
+      gfXRatio: layout.gfXRatio,
+      gfYRatio: layout.gfYRatio,
       updatedAt: Date.now(),
     });
   }

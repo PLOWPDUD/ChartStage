@@ -256,6 +256,7 @@ export interface AssetRecord {
 }
 
 export type TouchControlsMode = 'auto' | 'always' | 'off';
+export type TouchPadSize = 'compact' | 'normal' | 'large';
 export type WaveformSource = 'inst' | 'voices' | 'both';
 
 export interface PlayerSettings {
@@ -263,14 +264,30 @@ export interface PlayerSettings {
   middlescroll: boolean;
   ghostTapping: boolean;
   botplay: boolean;
+  noFail?: boolean;
+  skipCountdown?: boolean;
+  autoPause?: boolean;
+  scrollSpeedOverride?: number;
+  noteSplashes?: boolean;
+  laneBgOpacity?: number;
+  stageDim?: number;
+  cameraZooms?: boolean;
+  flashingLights?: boolean;
+  opponentNotes?: boolean;
+  sustainOpacity?: number;
+  showJudgements?: boolean;
+  showTimingMs?: boolean;
   audioOffsetMs: number;
   instVolume: number;
   voicesVolume: number;
   hitsounds: boolean;
+  hitsoundVolume?: number;
+  muteVoicesOnMiss?: boolean;
   metronome: boolean;
   showWaveform: boolean;
   waveformSource?: WaveformSource;
   touchControls: TouchControlsMode;
+  touchPadSize?: TouchPadSize;
   keybinds: [string, string, string, string]; // Left, Down, Up, Right
   altKeybinds: [string, string, string, string];
 }

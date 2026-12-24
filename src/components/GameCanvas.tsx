@@ -369,18 +369,27 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     setResult(null);
     setIsNewBest(false);
 
-    // BPM-synced 3-2-1-GO! countdown
-    const startBpm = getBpmAtTime(initialMs, timing);
-    const beatMs = Math.max(360, Math.min(680, (60 / Math.max(40, startBpm)) * 1000));
-    sim.countdownActive = true;
-    sim.countdownStartPerf = performance.now();
-    sim.countdownBeatMs = beatMs;
-    sim.countdownMs = beatMs * 4;
-    sim.running = true;
-    engineRef.current?.stop();
-    engineRef.current?.playMetronomeClick(false);
-    setCountdownText('3');
-    setCountdownKey((k) => k + 1);
+    if (settings.skipCountdown) {
+      sim.countdownActive = false;
+      sim.countdownMs = 0;
+      sim.running = true;
+      setCountdownText(null);
+      engineRef.current?.stop();
+      engineRef.current?.play(initialMs);
+    } else {
+      // BPM-synced 3-2-1-GO! countdown
+      const startBpm = getBpmAtTime(initialMs, timing);
+      const beatMs = Math.max(360, Math.min(680, (60 / Math.max(40, startBpm)) * 1000));
+      sim.countdownActive = true;
+      sim.countdownStartPerf = performance.now();
+      sim.countdownBeatMs = beatMs;
+      sim.countdownMs = beatMs * 4;
+      sim.running = true;
+      engineRef.current?.stop();
+      engineRef.current?.playMetronomeClick(false);
+      setCountdownText('3');
+      setCountdownKey((k) => k + 1);
+    }
   };
 
   // Load audio + character sprites + stage background
@@ -656,10 +665,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.playerHoldUntil =
       now + 420 + (missCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
     triggerGfAnimByCandidates(['cry', 'sad'], now);
-    engineRef.current?.setVoicesMutedByMiss(true);
+    if (settings.muteVoicesOnMiss !== false) {
+      engineRef.current?.setVoicesMutedByMiss(true);
+    }
     triggerJudgement('Miss', '#f43f5e');
 
-    if (sim.health <= 0 && !settings.botplay) {
+    if (sim.health <= 0 && !settings.botplay && !settings.noFail) {
       finishSong(false);
     }
   };
@@ -706,11 +717,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         triggerGfAnimByCandidates(['cry', 'sad'], now);
         sim.shakeUntil = now + 260;
         sim.shakeIntensity = 9;
-        sim.flashAlpha = 0.34;
-        sim.flashColor = '#ff2a3c';
-        engineRef.current?.setVoicesMutedByMiss(true);
+        if (settings.flashingLights !== false) {
+          sim.flashAlpha = 0.34;
+          sim.flashColor = '#ff2a3c';
+        }
+        if (settings.muteVoicesOnMiss !== false) {
+          engineRef.current?.setVoicesMutedByMiss(true);
+        }
         triggerJudgement('Ouch!', '#ff2a3c', bestNote.noteType);
-        if (sim.health <= 0 && !settings.botplay) {
+        if (sim.health <= 0 && !settings.botplay && !settings.noFail) {
           finishSong(false);
         }
         return;
@@ -727,7 +742,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       engineRef.current?.setVoicesMutedByMiss(false);
       if (settings.hitsounds) {
-        engineRef.current?.playHitsound();
+        engineRef.current?.playHitsound(settings.hitsoundVolume ?? 0.7);
       }
 
       if (bestDiff <= WIN_SICK) {
@@ -735,16 +750,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         sim.score += 350;
         sim.weightedHitSum += 1;
         sim.health = Math.min(2, sim.health + 0.048);
-        sim.splashes.push({ lane, createdAt: now, seed: Math.random() });
-        if (sim.splashes.length > 24) sim.splashes.shift();
+        if (settings.noteSplashes !== false) {
+          sim.splashes.push({ lane, createdAt: now, seed: Math.random() });
+          if (sim.splashes.length > 24) sim.splashes.shift();
+        }
         triggerJudgement('Sick!', '#22c55e', `${Math.round(bestNote.timeMs - currentMs)}ms`);
       } else if (bestDiff <= WIN_GOOD) {
         sim.goods += 1;
         sim.score += 200;
         sim.weightedHitSum += 0.78;
         sim.health = Math.min(2, sim.health + 0.025);
-        sim.splashes.push({ lane, createdAt: now, seed: Math.random() });
-        if (sim.splashes.length > 24) sim.splashes.shift();
+        if (settings.noteSplashes !== false) {
+          sim.splashes.push({ lane, createdAt: now, seed: Math.random() });
+          if (sim.splashes.length > 24) sim.splashes.shift();
+        }
         triggerJudgement('Good', '#06b6d4', `${Math.round(bestNote.timeMs - currentMs)}ms`);
       } else if (bestDiff <= WIN_BAD) {
         sim.bads += 1;
@@ -817,6 +836,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       setPaused(false);
     }
   };
+
+  // Auto-pause when switching browser tabs or minimizing window
+  useEffect(() => {
+    if (settings.autoPause === false) return;
+    const onVisibility = () => {
+      if (document.hidden && simRef.current.running && !simRef.current.paused && !simRef.current.finished && !simRef.current.countdownActive) {
+        simRef.current.paused = true;
+        simRef.current.songTimeMs = engineRef.current?.pause() ?? simRef.current.songTimeMs;
+        setPaused(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [settings.autoPause]);
 
   // Keyboard bindings
   useEffect(() => {
@@ -1286,12 +1319,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               sim.fadeSpeed = 1 / durSec;
             }
           } else if (evName.includes('flash')) {
-            const parts = v2.split(',').map((s) => s.trim());
-            sim.flashColor = parseEventColor(v1, '#ffffff');
-            const durSec = parseFloat(parts[0] || v2);
-            const resolvedDur = Number.isFinite(durSec) && durSec > 0 ? Math.min(4, durSec) : 0.45;
-            sim.flashAlpha = 0.85;
-            sim.flashDecay = 0.85 / Math.max(0.08, resolvedDur);
+            if (settings.flashingLights !== false) {
+              const parts = v2.split(',').map((s) => s.trim());
+              sim.flashColor = parseEventColor(v1, '#ffffff');
+              const durSec = parseFloat(parts[0] || v2);
+              const resolvedDur = Number.isFinite(durSec) && durSec > 0 ? Math.min(4, durSec) : 0.45;
+              sim.flashAlpha = 0.85;
+              sim.flashDecay = 0.85 / Math.max(0.08, resolvedDur);
+            }
           } else if (evName.includes('hud') && (evName.includes('hide') || evName.includes('show') || evName.includes('toggle') || evName.includes('fade') || evName.includes('alpha'))) {
             if (evName.includes('hide')) {
               sim.targetHudAlpha = 0;
@@ -1486,8 +1521,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               note.hit = true;
               if (note.sustainMs > 40) note.holding = true;
               sim.laneFlash[note.lane] = { type: 'hit', time: now };
-              sim.splashes.push({ lane: note.lane, createdAt: now, seed: Math.random() });
-              if (sim.splashes.length > 24) sim.splashes.shift();
+              if (settings.noteSplashes !== false) {
+                sim.splashes.push({ lane: note.lane, createdAt: now, seed: Math.random() });
+                if (sim.splashes.length > 24) sim.splashes.shift();
+              }
               sim.sicks += 1;
               sim.score += 350;
               sim.combo += 1;
@@ -1519,7 +1556,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   triggerGfAnimByCandidates(['hey', 'cheer'], now);
                 }
               }
-              if (settings.hitsounds) engine?.playHitsound();
+              if (settings.hitsounds) engine?.playHitsound(settings.hitsoundVolume ?? 0.7);
             }
 
             if (note.holding) {
@@ -1583,8 +1620,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         sim.lastBeat >= 0 ? Math.max(0, (renderLogicTime - sim.oppIdleBeatMs) / 1000) : 0;
       const gfIdleElapsedSec =
         sim.lastBeat >= 0 ? Math.max(0, (renderLogicTime - sim.gfIdleBeatMs) / 1000) : 0;
-      const beatZoom = (1 + sim.beatPulse * 0.014 + sim.eventCamZoom) * sim.baseEventZoom;
-      const shakeActive = now < sim.shakeUntil;
+      const cameraZoomsOn = settings.cameraZooms !== false;
+      const beatZoom = cameraZoomsOn
+        ? (1 + sim.beatPulse * 0.014 + sim.eventCamZoom) * sim.baseEventZoom
+        : 1;
+      const shakeActive = cameraZoomsOn && now < sim.shakeUntil;
       const shakeX = shakeActive ? (Math.random() - 0.5) * sim.shakeIntensity * 2 : 0;
       const shakeY = shakeActive ? (Math.random() - 0.5) * sim.shakeIntensity * 2 : 0;
       const currentStage = sim.activeStage || stage;
@@ -1646,6 +1686,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.lineTo(w / 2 + i * (w * 0.22), h);
           ctx.stroke();
         }
+      }
+
+      // Optional user stage dim overlay for extra note legibility
+      const userStageDim = settings.stageDim ?? 0;
+      if (userStageDim > 0.005) {
+        ctx.fillStyle = `rgba(6, 7, 11, ${Math.min(0.85, userStageDim)})`;
+        ctx.fillRect(0, 0, w, h);
       }
 
       // Draw Opponent & Player characters
@@ -1728,8 +1775,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         : Math.min(88, Math.max(58, w * 0.068));
       const laneGap = laneSize * 0.1;
       const groupWidth = laneSize * 4 + laneGap * 3;
+      const baseSpeed =
+        settings.scrollSpeedOverride && settings.scrollSpeedOverride > 0
+          ? settings.scrollSpeedOverride
+          : song.speed || 2.2;
       const scrollPxPerMs =
-        0.45 * Math.max(0.8, (song.speed || 2.2) * sim.scrollSpeedMult) * (isPortrait ? 0.82 : 1) * (h / 720);
+        0.45 * Math.max(0.8, baseSpeed * sim.scrollSpeedMult) * (isPortrait ? 0.82 : 1) * (h / 720);
 
       const playerStartX =
         isPortrait || settings.middlescroll
@@ -1737,7 +1788,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           : w * 0.74 - groupWidth / 2;
       const oppStartX = w * 0.26 - groupWidth / 2;
 
-      const touchPadH = showTouchPads ? (isPortrait ? 116 : 86) : 0;
+      const padSizeMode = settings.touchPadSize || 'normal';
+      const touchPadH = showTouchPads
+        ? padSizeMode === 'compact'
+          ? isPortrait
+            ? 92
+            : 68
+          : padSizeMode === 'large'
+            ? isPortrait
+              ? 144
+              : 106
+            : isPortrait
+              ? 116
+              : 86
+        : 0;
       const strumY = downscroll
         ? h - touchPadH - (isPortrait ? 78 : 98)
         : isPortrait
@@ -1745,11 +1809,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           : 112;
 
       // Soft translucent track backing behind player strumline
-      ctx.fillStyle = 'rgba(10, 12, 18, 0.36)';
-      ctx.fillRect(playerStartX - 14, 0, groupWidth + 28, h);
-      if (!isPortrait && !settings.middlescroll) {
-        ctx.fillStyle = 'rgba(10, 12, 18, 0.22)';
-        ctx.fillRect(oppStartX - 10, 0, groupWidth + 20, h);
+      const laneBgAlpha = Math.max(0, Math.min(0.9, settings.laneBgOpacity ?? 0.36));
+      if (laneBgAlpha > 0.005) {
+        ctx.fillStyle = `rgba(10, 12, 18, ${laneBgAlpha})`;
+        ctx.fillRect(playerStartX - 14, 0, groupWidth + 28, h);
+        if (!isPortrait && !settings.middlescroll && settings.opponentNotes !== false) {
+          ctx.fillStyle = `rgba(10, 12, 18, ${Math.min(0.7, laneBgAlpha * 0.62)})`;
+          ctx.fillRect(oppStartX - 10, 0, groupWidth + 20, h);
+        }
       }
 
       // Draw strumline receptors (uses custom Sparrow NOTE_assets when loaded)
@@ -1808,7 +1875,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         ctx.restore();
       };
 
-      if (!isPortrait && !settings.middlescroll) {
+      if (!isPortrait && !settings.middlescroll && settings.opponentNotes !== false) {
         drawReceptorRow(oppStartX, 'opponent', 0.65);
       }
       drawReceptorRow(playerStartX, 'player', 1);
@@ -1818,7 +1885,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const dir = downscroll ? -1 : 1;
 
       for (const note of sim.notes) {
-        if (note.side === 'opponent' && (isPortrait || settings.middlescroll)) continue;
+        if (
+          note.side === 'opponent' &&
+          (isPortrait || settings.middlescroll || settings.opponentNotes === false)
+        ) {
+          continue;
+        }
         if (note.hit && note.sustainMs <= 40) continue;
         if (note.hit && !note.holding && logicTime > note.timeMs + note.sustainMs + 80) continue;
 
@@ -1855,7 +1927,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             const topY = Math.min(drawStartY, tailEndY);
             const tailW = laneSize * 0.34;
             ctx.fillStyle = color;
-            ctx.globalAlpha = alpha * (note.holding ? 0.9 : 0.62);
+            const baseSustainAlpha = Math.max(0.15, Math.min(1, settings.sustainOpacity ?? 0.7));
+            ctx.globalAlpha = alpha * (note.holding ? Math.min(1, baseSustainAlpha + 0.2) : baseSustainAlpha);
             ctx.beginPath();
             ctx.roundRect(cx - tailW / 2, topY, tailW, tailLen, tailW / 2);
             ctx.fill();
@@ -1899,7 +1972,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Draw Note Splashes (custom Sparrow splash frames or procedural radial bursts)
-      if (sim.splashes.length > 0) {
+      if (settings.noteSplashes === false) {
+        sim.splashes = [];
+      } else if (sim.splashes.length > 0) {
         const splashDuration = 280;
         sim.splashes = sim.splashes.filter((sp) => now - sp.createdAt < splashDuration);
         for (const sp of sim.splashes) {
@@ -1989,7 +2064,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Draw Judgement & Combo Popup
-      if (sim.judgement) {
+      if (sim.judgement && settings.showJudgements !== false) {
         const ageMs = now - sim.judgement.createdAt;
         if (ageMs < 560) {
           const progress = ageMs / 560;
@@ -2012,7 +2087,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             ctx.font = '600 16px "JetBrains Mono", monospace';
             ctx.fillStyle = '#f2f4f8';
             ctx.fillText(`${sim.combo} combo`, 0, 24);
-          } else if (sim.judgement.sub) {
+            if (settings.showTimingMs !== false && sim.judgement.sub) {
+              ctx.font = '500 11px "JetBrains Mono", monospace';
+              ctx.fillStyle = 'rgba(242,244,248,0.68)';
+              ctx.fillText(sim.judgement.sub, 0, 42);
+            }
+          } else if (settings.showTimingMs !== false && sim.judgement.sub) {
             ctx.font = '500 12px "JetBrains Mono", monospace';
             ctx.fillStyle = 'rgba(242,244,248,0.75)';
             ctx.fillText(sim.judgement.sub, 0, 22);
@@ -2182,7 +2262,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Optional event / hurt flash overlay
-      if (sim.flashAlpha > 0.01) {
+      if (settings.flashingLights !== false && sim.flashAlpha > 0.01) {
         ctx.save();
         ctx.globalAlpha = sim.flashAlpha;
         ctx.fillStyle = sim.flashColor;
