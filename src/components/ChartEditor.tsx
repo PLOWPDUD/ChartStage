@@ -46,8 +46,11 @@ import { EditorCharPreview } from './EditorCharPreview';
 import {
   buildTimingMap,
   countChartNotes,
+  detectChartGfPart,
   exportFnfChartJson,
   formatTimeMs,
+  isGfDuetNoteType,
+  isGfNoteType,
   isHurtNoteType,
   mergeEvents,
   parseFnfChartJson,
@@ -78,7 +81,16 @@ interface ChartEditorProps {
 type EditorTool = 'draw' | 'move' | 'select' | 'erase' | 'sustain' | 'event';
 
 const HURT_NOTE_TYPE = 'Hurt Note';
-const BUILTIN_NOTE_TYPES = ['Normal', HURT_NOTE_TYPE, 'Alt Animation', 'Hey!', 'No Animation'];
+const GF_NOTE_TYPE = 'GF Sing';
+const BUILTIN_NOTE_TYPES = [
+  'Normal',
+  HURT_NOTE_TYPE,
+  GF_NOTE_TYPE,
+  'GF Duet',
+  'Alt Animation',
+  'Hey!',
+  'No Animation',
+];
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5];
 const MAX_HISTORY = 80;
 
@@ -243,9 +255,14 @@ function cloneChartData(data: FnfSongData): FnfSongData {
   };
 }
 
-function getNoteBadgeChar(noteType: string | undefined, data: number): string {
-  if (!noteType) return NOTE_LABELS[(data % 4) as NoteLane][0];
+function getNoteBadgeChar(noteType: string | undefined, data: number, isGfSection?: boolean): string {
+  if (!noteType) {
+    if (isGfSection && data < 4) return 'G';
+    return NOTE_LABELS[(data % 4) as NoteLane][0];
+  }
   if (isHurtNoteType(noteType)) return '×';
+  if (isGfDuetNoteType(noteType)) return 'D';
+  if (isGfNoteType(noteType)) return 'G';
   if (/alt/i.test(noteType)) return 'A';
   if (/hey/i.test(noteType)) return 'H';
   if (/no\s*anim/i.test(noteType)) return 'N';
@@ -1908,9 +1925,13 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           ctx.textAlign = 'right';
           ctx.fillText(`S${sIdx + 1}`, gridStartX - 8, secTopY + 13);
 
-          ctx.fillStyle = sec.mustHitSection ? '#22c55e' : '#a855f7';
+          ctx.fillStyle = sec.gfSection ? '#ec4899' : sec.mustHitSection ? '#22c55e' : '#a855f7';
           ctx.font = '500 9px "DM Sans", sans-serif';
-          ctx.fillText(sec.mustHitSection ? 'Ply' : 'Opp', gridStartX - 8, secTopY + 25);
+          ctx.fillText(
+            sec.gfSection ? (sec.mustHitSection ? 'Ply·GF' : 'Opp·GF') : sec.mustHitSection ? 'Ply' : 'Opp',
+            gridStartX - 8,
+            secTopY + 25
+          );
 
           if (sec.changeBPM && sec.bpm) {
             ctx.fillStyle = '#f59e0b';
@@ -2004,6 +2025,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           const sustainMs = Math.max(0, Number(n[2]) || 0);
           const noteType = typeof n[3] === 'string' ? n[3] : undefined;
           const isHurt = isHurtNoteType(noteType);
+          const isGfSingNote = Boolean(sec.gfSection && data < 4) || isGfNoteType(noteType);
           if (data < 0 || data > 7) continue;
 
           const startStep = timeToStep(nTime, timingRef.current);
@@ -2041,12 +2063,15 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
               ? '#ff4655'
               : isHurt
                 ? '#ff2a3c'
-                : noteType
-                  ? '#f59e0b'
-                  : isHovered
-                    ? '#ffffff'
-                    : '#f8fafc';
-          ctx.lineWidth = isDraggingThis || isSelected ? 2.5 : isHurt || isHovered || noteType ? 2 : 1.5;
+                : isGfSingNote
+                  ? '#ec4899'
+                  : noteType
+                    ? '#f59e0b'
+                    : isHovered
+                      ? '#ffffff'
+                      : '#f8fafc';
+          ctx.lineWidth =
+            isDraggingThis || isSelected ? 2.5 : isHurt || isHovered || isGfSingNote || noteType ? 2 : 1.5;
           ctx.beginPath();
           ctx.roundRect(
             lx + notePad,
@@ -2065,7 +2090,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(
-              getNoteBadgeChar(noteType, data),
+              getNoteBadgeChar(noteType, data, sec.gfSection),
               lx + laneW / 2,
               headY + stepH / 2 + 0.5
             );
@@ -2136,12 +2161,18 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       ctx.stroke();
 
       const activeSec = c.notes[activeSectionIdx];
-      const leftLabel = activeSec?.mustHitSection ? 'PLAYER (0–3)' : 'OPPONENT (0–3)';
+      const leftLabel = activeSec?.gfSection
+        ? activeSec.mustHitSection
+          ? 'GF / PLAYER (0–3)'
+          : 'GF / OPP (0–3)'
+        : activeSec?.mustHitSection
+          ? 'PLAYER (0–3)'
+          : 'OPPONENT (0–3)';
       const rightLabel = activeSec?.mustHitSection ? 'OPPONENT (4–7)' : 'PLAYER (4–7)';
       ctx.font = '600 10px "DM Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = activeSec?.mustHitSection ? '#22c55e' : '#a855f7';
+      ctx.fillStyle = activeSec?.gfSection ? '#ec4899' : activeSec?.mustHitSection ? '#22c55e' : '#a855f7';
       ctx.fillText(leftLabel, gridStartX + gridW * 0.25, 14);
       ctx.fillStyle = activeSec?.mustHitSection ? '#a855f7' : '#22c55e';
       ctx.fillText(rightLabel, gridStartX + gridW * 0.75, 14);
@@ -2477,6 +2508,27 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             className="w-4 h-4 accent-[#ff4655]"
           />
         </label>
+
+        <label className="flex items-center justify-between cursor-pointer py-1">
+          <span className="text-xs text-[#f2f4f8]">GF Section (GF Sings 0–3)</span>
+          <input
+            type="checkbox"
+            checked={Boolean(activeSec.gfSection)}
+            onChange={(e) => updateActiveSection({ gfSection: e.target.checked })}
+            className="w-4 h-4 accent-[#ec4899]"
+          />
+        </label>
+
+        {(() => {
+          const gfInfo = detectChartGfPart(chart);
+          if (!gfInfo.hasGfPart) return null;
+          return (
+            <p className="text-[11px] font-mono text-[#ec4899] tabular-nums">
+              GF part detected · {gfInfo.gfSections} sec · {gfInfo.gfNotes} notes
+              {!gfChar ? ' (assign GF in Mod Workspace)' : ''}
+            </p>
+          );
+        })()}
 
         <label className="flex items-center justify-between cursor-pointer py-1">
           <span className="text-xs text-[#f2f4f8]">Change BPM at Section</span>

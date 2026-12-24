@@ -8,7 +8,14 @@ import {
   NoteLane,
   TimingPoint,
 } from '../types/fnf';
-import { getBpmAtTime, isHurtNoteType, stepToTime, timeToStep } from '../lib/fnfParser';
+import {
+  getBpmAtTime,
+  isGfDuetNoteType,
+  isGfNoteType,
+  isHurtNoteType,
+  stepToTime,
+  timeToStep,
+} from '../lib/fnfParser';
 import {
   drawCharacter,
   LoadedCharacterAssets,
@@ -120,9 +127,10 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
         ctx.lineTo(w, h * 0.86);
         ctx.stroke();
 
-        // Find most recent note on each side within sing hold window
+        // Find most recent note on each side (plus GF) within sing hold window
         const pHoldBase = Math.max(stepMs * 2.5, (assetsRef.current.player?.record.singDuration || 4) * stepMs);
         const oHoldBase = Math.max(stepMs * 2.5, (assetsRef.current.opponent?.record.singDuration || 4) * stepMs);
+        const gfHoldBase = Math.max(stepMs * 2.5, (assetsRef.current.gf?.record.singDuration || 4) * stepMs);
 
         let pAnim: AnimationName = 'idle';
         let pElapsed = idleElapsed;
@@ -130,11 +138,14 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
         let oAnim: AnimationName = 'idle';
         let oElapsed = idleElapsed;
         let oLatest = -1;
+        let gfSingAnim: AnimationName | null = null;
+        let gfSingElapsed = idleElapsed;
+        let gfLatest = -1;
 
         for (const sec of curChart.notes) {
           for (const n of sec.sectionNotes) {
             const nt = Number(n[0]);
-            if (nt > ms || ms - nt > Math.max(pHoldBase, oHoldBase) + 800 + (Number(n[2]) || 0)) continue;
+            if (nt > ms || ms - nt > Math.max(pHoldBase, oHoldBase, gfHoldBase) + 800 + (Number(n[2]) || 0)) continue;
             const rawData = Math.floor(Number(n[1]));
             if (rawData < 0 || rawData > 7) continue;
             const noteType = typeof n[3] === 'string' ? n[3] : undefined;
@@ -145,6 +156,25 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
             const singName: AnimationName = /hey/i.test(noteType || '')
               ? 'hey'
               : LANE_SING[lane];
+            const isGfNote = Boolean(sec.gfSection && rawData < 4) || isGfNoteType(noteType);
+            const isDuet = isGfDuetNoteType(noteType);
+            let gfTookOver = false;
+
+            if (isGfNote && assetsRef.current.gf) {
+              const gfCfg = assetsRef.current.gf.record.animations[singName];
+              const dur = Math.max(gfHoldBase, sustainMs + stepMs * 2) + (gfCfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
+              if (ms - nt <= dur && nt >= gfLatest) {
+                gfLatest = nt;
+                gfSingAnim = singName;
+                gfSingElapsed = Math.max(0, (ms - nt) / 1000);
+              }
+              if (assetsRef.current.gf.record.mode === 'none' || Boolean(gfCfg?.prefix || gfCfg?.frameAssetIds?.length || gfCfg?.gridFrames?.length)) {
+                gfTookOver = true;
+              }
+            }
+
+            if (gfTookOver && !isDuet) continue;
+
             if (isPlayer) {
               const cfg = assetsRef.current.player?.record.animations[singName];
               const dur = Math.max(pHoldBase, sustainMs + stepMs * 2) + (cfg?.holdTimeoutMs ?? DEFAULT_HOLD_TIMEOUT_MS);
@@ -169,16 +199,17 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
         if (assetsRef.current.gf) {
           const gfAnims = assetsRef.current.gf.record.animations;
           const gfAnim: AnimationName =
-            gfAnims['danceLeft'] && gfAnims['danceRight']
+            gfSingAnim ||
+            (gfAnims['danceLeft'] && gfAnims['danceRight']
               ? curBeat % 2 === 0
                 ? 'danceLeft'
                 : 'danceRight'
-              : 'idle';
+              : 'idle');
           drawCharacter({
             ctx,
             assets: assetsRef.current.gf,
             anim: gfAnim,
-            animElapsedSec: idleElapsed,
+            animElapsedSec: gfSingAnim ? gfSingElapsed : idleElapsed,
             x: w * 0.5,
             y: h * 0.82,
             baseScale: baseScale * 0.78,

@@ -60,6 +60,7 @@ export interface FnfSection {
   sectionNotes: RawFnfNote[];
   lengthInSteps: number;
   mustHitSection: boolean;
+  gfSection?: boolean;
   bpm?: number;
   changeBPM?: boolean;
   altAnim?: boolean;
@@ -96,6 +97,7 @@ export interface ChartNote {
   side: 'player' | 'opponent';
   sustainMs: number;
   noteType?: string;
+  gfNote?: boolean;
   sectionIndex: number;
 }
 
@@ -219,10 +221,21 @@ export interface ScriptRecord {
   detectedEffects: string[];
   detectedEvents: string[];
   detectedNoteTypes: string[];
+  disabled?: boolean;
   updatedAt: number;
 }
 
 export interface ModImageRecord {
+  id: string;
+  name: string;
+  fileName: string;
+  path: string;
+  assetId: string;
+  xmlAssetId?: string;
+  updatedAt: number;
+}
+
+export interface ModVideoRecord {
   id: string;
   name: string;
   fileName: string;
@@ -243,6 +256,7 @@ export interface ModRecord {
   stages: StageRecord[];
   scripts?: ScriptRecord[];
   images?: ModImageRecord[];
+  videos?: ModVideoRecord[];
   noteSkinAssetId?: string;
   noteSkinFileName?: string;
   noteSkinXmlAssetId?: string;

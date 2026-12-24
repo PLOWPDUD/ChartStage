@@ -82,6 +82,57 @@ export function isHurtNoteType(noteType?: string): boolean {
   return HURT_NOTE_REGEX.test(noteType);
 }
 
+const GF_NOTE_TYPE_REGEX =
+  /^(?:gf|girlfriend)(?:\s*[_&-]*\s*(?:sing|note|duet|only|and\s*(?:bf|dad|player|opp|opponent)|&\s*(?:bf|dad|player|opp|opponent)))?$|^duet\s*(?:with\s*)?(?:gf|girlfriend)$/i;
+const GF_DUET_REGEX = /duet|(?:and|&)\s*(?:bf|dad|player|opp|opponent)/i;
+
+/**
+ * Returns true if a noteType triggers Girlfriend singing (e.g. "GF Sing", "GF Duet").
+ */
+export function isGfNoteType(noteType?: string): boolean {
+  if (!noteType) return false;
+  const trimmed = noteType.trim();
+  if (!trimmed) return false;
+  return GF_NOTE_TYPE_REGEX.test(trimmed);
+}
+
+/**
+ * Returns true if a GF noteType is a duet where both GF and the main singer sing together.
+ */
+export function isGfDuetNoteType(noteType?: string): boolean {
+  if (!noteType) return false;
+  return GF_DUET_REGEX.test(noteType);
+}
+
+/**
+ * Scans a chart to detect if it contains any Girlfriend singing parts
+ * (either via `gfSection: true` sections or GF singing note types like `GF Sing`).
+ */
+export function detectChartGfPart(chart: FnfSongData): {
+  hasGfPart: boolean;
+  gfSections: number;
+  gfNotes: number;
+} {
+  let gfSections = 0;
+  let gfNotes = 0;
+  for (const sec of chart.notes) {
+    if (sec.gfSection) gfSections++;
+    for (const n of sec.sectionNotes) {
+      const data = Math.floor(Number(n[1]));
+      if (data < 0 || data > 7) continue;
+      const noteType = typeof n[3] === 'string' ? n[3] : undefined;
+      if ((sec.gfSection && data < 4) || isGfNoteType(noteType)) {
+        gfNotes++;
+      }
+    }
+  }
+  return {
+    hasGfPart: gfSections > 0 || gfNotes > 0,
+    gfSections,
+    gfNotes,
+  };
+}
+
 /**
  * Parses Psych Engine / FNF event arrays into flat, time-sorted FnfEvent entries.
  * Supports:
@@ -192,6 +243,7 @@ export function parseFnfChartJson(rawText: string): {
           ? Math.round(Number(sec.sectionBeats) * 4)
           : 16;
     const mustHitSection = Boolean(sec?.mustHitSection);
+    const gfSection = Boolean(sec?.gfSection);
     const changeBPM = Boolean(sec?.changeBPM);
     const secBpm = changeBPM && Number(sec?.bpm) > 0 ? Number(sec.bpm) : undefined;
     const altAnim = Boolean(sec?.altAnim);
@@ -235,6 +287,9 @@ export function parseFnfChartJson(rawText: string): {
       lengthInSteps,
       mustHitSection,
     };
+    if (gfSection) {
+      section.gfSection = true;
+    }
     if (changeBPM && secBpm) {
       section.changeBPM = true;
       section.bpm = secBpm;
@@ -322,6 +377,9 @@ export function exportFnfChartJson(chart: FnfSongData): string {
           lengthInSteps: sec.lengthInSteps || 16,
           mustHitSection: sec.mustHitSection,
         };
+        if (sec.gfSection) {
+          out.gfSection = true;
+        }
         if (sec.changeBPM && sec.bpm) {
           out.changeBPM = true;
           out.bpm = sec.bpm;
@@ -479,6 +537,7 @@ export function flattenChartNotes(chart: FnfSongData): ChartNote[] {
 
       const lane = (data % 4) as NoteLane;
       const gottaHit = mustHit ? data < 4 : data >= 4;
+      const gfNote = Boolean(sec.gfSection && data < 4) || isGfNoteType(noteType);
       flat.push({
         id: `${secIdx}_${noteIdx}_${Math.round(timeMs)}_${data}`,
         timeMs,
@@ -486,6 +545,7 @@ export function flattenChartNotes(chart: FnfSongData): ChartNote[] {
         side: gottaHit ? 'player' : 'opponent',
         sustainMs,
         noteType,
+        gfNote: gfNote || undefined,
         sectionIndex: secIdx,
       });
     });

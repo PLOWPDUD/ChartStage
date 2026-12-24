@@ -4,11 +4,31 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function fengariBrowserPlugin() {
+  return {
+    name: 'fengari-browser-env',
+    transform(code: string, id: string) {
+      const normalizedId = id.replace(/\\/g, '/');
+      if (!normalizedId.includes('/node_modules/fengari/')) return null;
+      return {
+        code: code
+          .replace(/process\.env\.FENGARICONF/g, 'undefined')
+          .replace(/typeof process\s*===\s*["']undefined["']/g, 'true')
+          .replace(/typeof process\s*!==\s*["']undefined["']/g, 'false')
+          .replace(/typeof process\s*==\s*["']undefined["']/g, 'true')
+          .replace(/typeof process\s*!=\s*["']undefined["']/g, 'false'),
+        map: null,
+      };
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      fengariBrowserPlugin(),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -31,7 +51,10 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'fengari'],
+      rolldownOptions: {
+        plugins: [fengariBrowserPlugin()],
+      },
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

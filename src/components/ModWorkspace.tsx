@@ -18,6 +18,7 @@ import {
   CharacterRecord,
   ModImageRecord,
   ModRecord,
+  ModVideoRecord,
   ScriptRecord,
   SongRecord,
   StageRecord,
@@ -26,6 +27,7 @@ import {
   buildTimingMap,
   countChartNotes,
   createBlankChart,
+  detectChartGfPart,
   exportFnfChartJson,
   formatBytes,
   formatTimeMs,
@@ -38,10 +40,11 @@ import { CharacterStudio } from './CharacterStudio';
 import { StageStudio } from './StageStudio';
 import { ScriptsPanel } from './ScriptsPanel';
 import { ImagesPanel } from './ImagesPanel';
+import { VideosPanel } from './VideosPanel';
 import { SpritesheetGenerator } from './SpritesheetGenerator';
 import { buildChartRefScripts, slugifySimple } from '../lib/scriptParser';
 
-type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'spritesheet';
+type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'videos' | 'spritesheet';
 
 interface ModWorkspaceProps {
   mod: ModRecord;
@@ -88,13 +91,18 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       .catch(() => setStorageBytes(0));
   }, [mod.id, mod.updatedAt]);
 
-  const detectGfId = (gfVersion?: string, oppId?: string, plyId?: string): string | undefined => {
+  const detectGfId = (
+    gfVersion?: string,
+    oppId?: string,
+    plyId?: string,
+    forceDetect?: boolean
+  ): string | undefined => {
     const raw = (gfVersion || '').trim();
     const lower = raw.toLowerCase();
-    if (lower === 'none' || lower === 'nogf' || lower === 'no-gf' || lower === 'no_gf') {
+    if (!forceDetect && (lower === 'none' || lower === 'nogf' || lower === 'no-gf' || lower === 'no_gf')) {
       return undefined;
     }
-    if (raw) {
+    if (raw && !['none', 'nogf', 'no-gf', 'no_gf'].includes(lower)) {
       const hit =
         mod.characters.find((c) => c.name.toLowerCase() === lower) ||
         mod.characters.find((c) => c.name.toLowerCase().includes(lower));
@@ -153,6 +161,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       const playerId = findByName(chart.player1)?.id || mod.characters[0]?.id;
       const opponentId =
         findByName(chart.player2)?.id || mod.characters[1]?.id || mod.characters[0]?.id;
+      const gfInfo = detectChartGfPart(chart);
       const newSong: SongRecord = {
         id: makeId('song'),
         title: chart.song,
@@ -163,7 +172,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         needsVoices: chart.needsVoices,
         playerId,
         opponentId,
-        gfId: detectGfId(chart.gfVersion, opponentId, playerId),
+        gfId: detectGfId(chart.gfVersion, opponentId, playerId, gfInfo.hasGfPart),
         stageId: mod.stages[0]?.id,
         chart,
         updatedAt: Date.now(),
@@ -320,6 +329,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     onUpdateMod({ ...mod, images, updatedAt: Date.now() });
   };
 
+  const handleSaveVideos = (videos: ModVideoRecord[]) => {
+    onUpdateMod({ ...mod, videos, updatedAt: Date.now() });
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 pb-24 md:pb-12">
       {/* Hidden inputs */}
@@ -418,6 +431,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             { id: 'stages', label: `Stages (${mod.stages.length})` },
             { id: 'scripts', label: `Scripts (${mod.scripts?.length || 0})` },
             { id: 'images', label: `Images (${mod.images?.length || 0})` },
+            { id: 'videos', label: `Videos (${mod.videos?.length || 0})` },
             { id: 'spritesheet', label: 'Spritesheet Maker' },
           ] as const
         ).map((item) => (
@@ -490,10 +504,18 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             <div className="space-y-4">
               {mod.songs.map((song) => {
                 const counts = countChartNotes(song.chart);
+                const gfPart = detectChartGfPart(song.chart);
                 const eventCount = song.chart.events?.length || 0;
                 const songSlug = slugifySimple(song.title);
+                const compactSongSlug = song.title.toLowerCase().replace(/[^a-z0-9]/g, '');
                 const matchedFileScripts = (mod.scripts || []).filter(
-                  (sc) => sc.source !== 'chart' && sc.scope === 'song' && sc.songSlug === songSlug
+                  (sc) =>
+                    sc.source !== 'chart' &&
+                    sc.scope === 'song' &&
+                    (sc.songSlug === songSlug ||
+                      (Boolean(compactSongSlug) &&
+                        (sc.songSlug || '').toLowerCase().replace(/[^a-z0-9]/g, '') ===
+                          compactSongSlug))
                 ).length;
                 const scriptRefCount = Math.max(
                   song.chart.scriptRefs?.length || 0,
@@ -517,6 +539,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                           {bpmShifts > 0 ? ` (${bpmShifts} shifts)` : ''} · {song.speed.toFixed(1)}x ·{' '}
                           {counts.total} notes
                           {counts.hurt > 0 ? ` · ${counts.hurt} hurt` : ''}
+                          {gfPart.hasGfPart ? ` · GF sings (${gfPart.gfNotes})` : ''}
                           {eventCount > 0 ? ` · ${eventCount} events` : ''}
                           {scriptRefCount > 0 ? (
                             <>
@@ -826,6 +849,15 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
           modId={mod.id}
           images={mod.images || []}
           onSaveImages={handleSaveImages}
+          onToast={onToast}
+        />
+      )}
+
+      {tab === 'videos' && (
+        <VideosPanel
+          modId={mod.id}
+          videos={mod.videos || []}
+          onSaveVideos={handleSaveVideos}
           onToast={onToast}
         />
       )}

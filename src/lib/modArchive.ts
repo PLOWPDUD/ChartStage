@@ -4,6 +4,7 @@ import {
   FnfEvent,
   ModImageRecord,
   ModRecord,
+  ModVideoRecord,
   ScriptRecord,
   SongRecord,
   StageRecord,
@@ -12,6 +13,7 @@ import {
   autoMapSparrowAnimations,
   buildTimingMap,
   createEmptyAnimations,
+  detectChartGfPart,
   exportFnfChartJson,
   exportPsychCharacterJson,
   isBpmEventName,
@@ -65,6 +67,9 @@ function mimeFromExt(path: string): string {
   if (ext === 'mp3') return 'audio/mpeg';
   if (ext === 'wav') return 'audio/wav';
   if (ext === 'm4a') return 'audio/mp4';
+  if (ext === 'mp4' || ext === 'm4v') return 'video/mp4';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'mov') return 'video/quicktime';
   return 'application/octet-stream';
 }
 
@@ -227,6 +232,16 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
     }
   }
 
+  for (const vid of mod.videos || []) {
+    if (!vid.assetId) continue;
+    const asset = await getAsset(vid.assetId);
+    if (asset) {
+      const targetPath = vid.path && !vid.path.startsWith('/') ? vid.path : `videos/${vid.fileName}`;
+      zip.file(targetPath, asset.blob);
+      assetRefs[vid.assetId] = targetPath;
+    }
+  }
+
   zip.file('chartstage-mod.json', JSON.stringify({ mod, assetRefs }, null, 2));
 
   return zip.generateAsync({ type: 'blob' });
@@ -370,6 +385,43 @@ async function importModFromSource(
       }
     }
 
+    const videos: ModVideoRecord[] = [];
+    for (const v of sourceMod.videos || []) {
+      const mapped = remap(v.assetId);
+      if (mapped) {
+        videos.push({ ...v, id: makeId('vid'), assetId: mapped });
+      }
+    }
+    const knownVideoPaths = new Set(videos.map((v) => v.path.replace(/\\/g, '/').toLowerCase()));
+    for (const vidPath of allPaths) {
+      if (!/\.(mp4|m4v|webm|mov)$/i.test(vidPath)) continue;
+      if (!/(^|\/)(videos|data|songs)\//i.test(vidPath)) continue;
+      const norm = vidPath.replace(/\\/g, '/');
+      const relNorm = prefix && norm.startsWith(prefix) ? norm.slice(prefix.length) : norm;
+      if (knownVideoPaths.has(norm.toLowerCase()) || knownVideoPaths.has(relNorm.toLowerCase())) {
+        continue;
+      }
+      try {
+        const blob = await readBlob(vidPath);
+        const fileName = relNorm.split('/').pop() || 'cutscene.mp4';
+        const idx = relNorm.toLowerCase().lastIndexOf('videos/');
+        const relFromVideos = idx >= 0 ? relNorm.slice(idx + 'videos/'.length) : fileName;
+        const nameNoExt = relFromVideos.replace(/\.(mp4|m4v|webm|mov)$/i, '');
+        const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(vidPath));
+        videos.push({
+          id: makeId('vid'),
+          name: nameNoExt,
+          fileName,
+          path: idx >= 0 ? `videos/${relFromVideos}` : `videos/${fileName}`,
+          assetId: saved.id,
+          updatedAt: Date.now(),
+        });
+        knownVideoPaths.add(relNorm.toLowerCase());
+      } catch {
+        // skip unreadable video
+      }
+    }
+
     const importedMod: ModRecord = {
       ...sourceMod,
       id: newModId,
@@ -377,6 +429,7 @@ async function importModFromSource(
       characters,
       stages,
       scripts,
+      videos,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -1058,13 +1111,18 @@ async function importModFromSource(
     );
   };
 
-  const findGfChar = (gfVersion: string | undefined, oppId?: string, plyId?: string) => {
+  const findGfChar = (
+    gfVersion: string | undefined,
+    oppId?: string,
+    plyId?: string,
+    forceDetect?: boolean
+  ) => {
     const raw = (gfVersion || '').trim();
     const lower = raw.toLowerCase();
-    if (lower === 'none' || lower === 'nogf' || lower === 'no-gf' || lower === 'no_gf') {
+    if (!forceDetect && (lower === 'none' || lower === 'nogf' || lower === 'no-gf' || lower === 'no_gf')) {
       return undefined;
     }
-    if (raw) {
+    if (raw && !['none', 'nogf', 'no-gf', 'no_gf'].includes(lower)) {
       const exactOrPartial = findCharByName(raw);
       if (exactOrPartial && exactOrPartial.id !== oppId && exactOrPartial.id !== plyId) {
         return exactOrPartial;
@@ -1087,10 +1145,11 @@ async function importModFromSource(
       characters.find((c) => c.id !== oppId && !/(^|[^a-z])(gf|girlfriend)([^a-z]|$)/i.test(c.name))?.id ||
       characters[1]?.id ||
       characters[0]?.id;
+    const gfPart = detectChartGfPart(s.chart);
     const gfId =
       s.gfId === '__none__'
         ? '__none__'
-        : s.gfId || findGfChar(s.chart.gfVersion, oppId, plyId)?.id;
+        : s.gfId || findGfChar(s.chart.gfVersion, oppId, plyId, gfPart.hasGfPart)?.id;
     return {
       ...s,
       stageId: s.stageId || findStageByName(s.chart.stage)?.id || stages[0]?.id,
@@ -1167,6 +1226,9 @@ async function importModFromSource(
     return true;
   });
 
+  const allPathMapLower = new Map<string, string>();
+  for (const p of allPaths) allPathMapLower.set(p.toLowerCase(), p);
+
   for (const imgPath of generalImagePaths) {
     try {
       const blob = await readBlob(imgPath);
@@ -1175,16 +1237,59 @@ async function importModFromSource(
       const relFromImages = idx >= 0 ? imgPath.slice(idx + 'images/'.length) : fileName;
       const nameNoExt = relFromImages.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '');
       const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(imgPath));
+      const siblingXmlPath = allPathMapLower.get(
+        imgPath.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '.xml').toLowerCase()
+      );
+      let xmlAssetId: string | undefined;
+      if (siblingXmlPath) {
+        try {
+          const xmlBlob = await readBlob(siblingXmlPath);
+          const xmlName = siblingXmlPath.split('/').pop() || `${nameNoExt}.xml`;
+          const savedXml = await saveAsset(newModId, xmlBlob, xmlName, 'application/xml');
+          xmlAssetId = savedXml.id;
+        } catch {
+          // ignore unreadable companion xml
+        }
+      }
       images.push({
         id: makeId('img'),
         name: nameNoExt,
         fileName,
         path: idx >= 0 ? `images/${relFromImages}` : `images/${fileName}`,
         assetId: saved.id,
+        xmlAssetId,
         updatedAt: Date.now(),
       });
     } catch {
       // skip unreadable image
+    }
+  }
+
+  // Detect cutscene videos in videos/ folder (and fallback song data/songs .mp4 files)
+  const videos: ModVideoRecord[] = [];
+  const videoPaths = allPaths.filter((p) => {
+    if (!/\.(mp4|m4v|webm|mov)$/i.test(p)) return false;
+    return /(^|\/)(videos|data|songs)\//i.test(p);
+  });
+
+  for (const vidPath of videoPaths) {
+    try {
+      const blob = await readBlob(vidPath);
+      const fileName = vidPath.split('/').pop() || 'cutscene.mp4';
+      const idx = vidPath.toLowerCase().lastIndexOf('videos/');
+      const relFromVideos = idx >= 0 ? vidPath.slice(idx + 'videos/'.length) : fileName;
+      const nameNoExt = relFromVideos.replace(/\.(mp4|m4v|webm|mov)$/i, '');
+      const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(vidPath));
+      videos.push({
+        id: makeId('vid'),
+        name: nameNoExt,
+        fileName,
+        path: idx >= 0 ? `videos/${relFromVideos}` : `videos/${fileName}`,
+        assetId: saved.id,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // skip unreadable video
     }
   }
 
@@ -1200,6 +1305,7 @@ async function importModFromSource(
     stages,
     scripts,
     images,
+    videos,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -1247,6 +1353,7 @@ export async function importModFromFolder(fileList: FileList | File[]): Promise<
     'character',
     'stages',
     'images',
+    'videos',
     'custom_events',
     'custom_notetypes',
   ]);
@@ -1396,6 +1503,12 @@ export async function importImagesFromFolder(
   let addedCount = 0;
   let updatedCount = 0;
 
+  const xmlFileByPathLower = new Map<string, File>();
+  for (let i = 0; i < files.length; i++) {
+    const p = rawPaths[i].toLowerCase();
+    if (p.endsWith('.xml')) xmlFileByPathLower.set(p, files[i]);
+  }
+
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const full = rawPaths[i];
@@ -1415,6 +1528,15 @@ export async function importImagesFromFolder(
     const nameNoExt = relFromImages.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '');
     const saved = await saveAsset(modId, file, fileName, file.type || mimeFromExt(fileName));
 
+    const siblingXmlFile = xmlFileByPathLower.get(
+      full.replace(/\.(png|jpg|jpeg|webp|gif)$/i, '.xml').toLowerCase()
+    );
+    let xmlAssetId: string | undefined = byKey.get(nameNoExt.toLowerCase())?.xmlAssetId;
+    if (siblingXmlFile) {
+      const savedXml = await saveAsset(modId, siblingXmlFile, siblingXmlFile.name, 'application/xml');
+      xmlAssetId = savedXml.id;
+    }
+
     const key = nameNoExt.toLowerCase();
     if (byKey.has(key)) updatedCount += 1;
     else addedCount += 1;
@@ -1425,12 +1547,77 @@ export async function importImagesFromFolder(
       fileName,
       path: `images/${relFromImages}`,
       assetId: saved.id,
+      xmlAssetId,
       updatedAt: Date.now(),
     });
   }
 
   return {
     nextImages: Array.from(byKey.values()),
+    addedCount,
+    updatedCount,
+  };
+}
+
+/**
+ * Scans a selected folder (e.g. a mod root or `videos/` folder) and imports all MP4/WebM/MOV cutscene videos.
+ */
+export async function importVideosFromFolder(
+  modId: string,
+  fileList: FileList | File[],
+  existingVideos: ModVideoRecord[]
+): Promise<{ nextVideos: ModVideoRecord[]; addedCount: number; updatedCount: number }> {
+  const files = Array.from(fileList);
+  const rawPaths = files.map((f) => {
+    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+    return rel.replace(/\\/g, '/');
+  });
+  const firstSegs = rawPaths.map((p) => p.split('/')[0]).filter(Boolean);
+  const sharedRoot =
+    firstSegs.length > 0 && firstSegs.every((s) => s === firstSegs[0]) ? firstSegs[0] : '';
+  const keepSharedRoot = sharedRoot ? sharedRoot.toLowerCase() === 'videos' : false;
+
+  const byKey = new Map<string, ModVideoRecord>();
+  for (const vid of existingVideos) {
+    byKey.set(vid.name.toLowerCase(), vid);
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const full = rawPaths[i];
+    if (!/\.(mp4|m4v|webm|mov)$/i.test(full)) continue;
+    const hasVideosFolder = rawPaths.some((p) => /(^|\/)videos\//i.test(p));
+    if (hasVideosFolder && !/(^|\/)(videos|data|songs)\//i.test(full)) continue;
+
+    const relPath =
+      sharedRoot && !keepSharedRoot && full.startsWith(`${sharedRoot}/`)
+        ? full.slice(sharedRoot.length + 1)
+        : full;
+    const vidIdx = relPath.toLowerCase().lastIndexOf('videos/');
+    const relFromVideos = vidIdx >= 0 ? relPath.slice(vidIdx + 'videos/'.length) : relPath;
+    const fileName = relFromVideos.split('/').pop() || file.name;
+    const nameNoExt = relFromVideos.replace(/\.(mp4|m4v|webm|mov)$/i, '');
+    const saved = await saveAsset(modId, file, fileName, file.type || mimeFromExt(fileName));
+
+    const key = nameNoExt.toLowerCase();
+    if (byKey.has(key)) updatedCount += 1;
+    else addedCount += 1;
+
+    byKey.set(key, {
+      id: byKey.get(key)?.id || makeId('vid'),
+      name: nameNoExt,
+      fileName,
+      path: `videos/${relFromVideos}`,
+      assetId: saved.id,
+      updatedAt: Date.now(),
+    });
+  }
+
+  return {
+    nextVideos: Array.from(byKey.values()),
     addedCount,
     updatedCount,
   };

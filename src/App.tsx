@@ -380,6 +380,8 @@ export default function App() {
           modCharacters={activeMod?.characters}
           modStages={activeMod?.stages}
           modImages={activeMod?.images}
+          modVideos={activeMod?.videos}
+          modScripts={activeMod?.scripts}
           stage={activeStage}
           noteSkinAssetId={activeMod?.noteSkinAssetId}
           noteSkinXmlAssetId={activeMod?.noteSkinXmlAssetId}
