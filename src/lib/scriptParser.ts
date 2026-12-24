@@ -4,6 +4,8 @@ import { makeId } from './fnfParser';
 const SCRIPT_EXT_REGEX = /\.(lua|hx|hxs|hxc|hscript)$/i;
 
 export function isScriptFilePath(path: string): boolean {
+  const norm = path.replace(/\\/g, '/');
+  if (/(?:^|\/)stages\//i.test(norm)) return false;
   return SCRIPT_EXT_REGEX.test(path.trim());
 }
 
