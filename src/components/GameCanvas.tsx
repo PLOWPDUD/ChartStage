@@ -956,7 +956,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ];
         }
       }
-    } else if (evName.includes('change stage')) {
+    } else if (
+      evName.includes('change stage') ||
+      evName.includes('stage change') ||
+      evName.includes('changestage')
+    ) {
       const target = v1.toLowerCase();
       if (target) {
         let found = assetsRef.current.stagesByName.get(target);
@@ -972,6 +976,35 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           assetsRef.current.stageImg = found.img;
           sim.activeStage = found.stage;
           applyStageCameraDefaults(found.stage);
+
+          if (found.stage.luaScriptId || found.stage.luaFileName) {
+            const stageScriptRec = (modScripts || []).find(
+              (sc) =>
+                sc.id === found.stage.luaScriptId ||
+                (sc.scope === 'stage' &&
+                  (sc.name.toLowerCase() === found.stage.name.toLowerCase() ||
+                    (found.stage.luaFileName && sc.fileName.toLowerCase() === found.stage.luaFileName.toLowerCase())))
+            );
+            if (stageScriptRec?.assetId) {
+              getAsset(stageScriptRec.assetId)
+                .then((asset) => (asset ? asset.blob.text() : ''))
+                .then((code) => {
+                  if (code.trim() && luaRuntimeRef.current) {
+                    try {
+                      luaRuntimeRef.current.mountScript({
+                        id: stageScriptRec.id,
+                        name: stageScriptRec.name,
+                        fileName: stageScriptRec.fileName,
+                        code,
+                      });
+                    } catch {
+                      // ignore mount error
+                    }
+                  }
+                })
+                .catch(() => {});
+            }
+          }
         }
       }
     } else if (

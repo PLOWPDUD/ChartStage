@@ -1546,7 +1546,7 @@ export class PsychLuaRuntime {
     }
   }
 
-  private mountScript(sc: LoadedLuaScriptInput): void {
+  public mountScript(sc: LoadedLuaScriptInput): void {
     try {
       const L = lauxlib.luaL_newstate();
       lauxlib.luaL_requiref(L, to_luastring('_G'), lualib.luaopen_base, 1);
@@ -1609,6 +1609,8 @@ export class PsychLuaRuntime {
       }
 
       this.vms.push(vm);
+      this.callHookForVm(vm, 'onCreate', []);
+      this.callHookForVm(vm, 'onCreatePost', []);
     } catch (err) {
       this.errors.push(
         `${sc.fileName}: ${err instanceof Error ? err.message : 'Failed to initialize Lua VM'}`
@@ -1624,43 +1626,49 @@ export class PsychLuaRuntime {
     }
   }
 
+  private callHookForVm(vm: LuaScriptVM, hookName: string, args: unknown[] = []): number {
+    if (vm.closed) return 0;
+    const snap = this.bridge.getGlobalsSnapshot();
+    const { L } = vm;
+    const fnType = lua.lua_getglobal(L, to_luastring(hookName));
+    if (fnType !== lua.LUA_TFUNCTION) {
+      lua.lua_pop(L, 1);
+      return 0;
+    }
+    this.syncVmGlobals(vm, snap);
+    for (const a of args) {
+      pushJsValue(L, a);
+    }
+    let finalReturn = 0;
+    const status = lua.lua_pcall(L, args.length, 1, 0);
+    if (status !== lua.LUA_OK) {
+      const errBytes = lua.lua_tostring(L, -1);
+      const errMsg = errBytes ? to_jsstring(errBytes) : 'Runtime error';
+      lua.lua_pop(L, 1);
+      vm.errorCount++;
+      if (vm.errorCount <= 3) {
+        this.errors.push(`${vm.fileName} (${hookName}): ${errMsg}`);
+      }
+      if (vm.errorCount >= MAX_SCRIPT_ERRORS) {
+        vm.closed = true;
+        this.errors.push(`${vm.fileName}: disabled after repeated runtime errors.`);
+      }
+    } else {
+      if (lua.lua_isnumber(L, -1)) {
+        const ret = lua.lua_tointeger(L, -1);
+        if (ret > 0) finalReturn = ret;
+      }
+      lua.lua_pop(L, 1);
+    }
+    return finalReturn;
+  }
+
   public callHook(hookName: string, args: unknown[] = []): number {
     if (this.destroyed || this.vms.length === 0) return 0;
-    const snap = this.bridge.getGlobalsSnapshot();
     let finalReturn = 0;
-
     for (const vm of this.vms) {
-      if (vm.closed) continue;
-      const { L } = vm;
-      const fnType = lua.lua_getglobal(L, to_luastring(hookName));
-      if (fnType !== lua.LUA_TFUNCTION) {
-        lua.lua_pop(L, 1);
-        continue;
-      }
-      this.syncVmGlobals(vm, snap);
-      for (const a of args) {
-        pushJsValue(L, a);
-      }
-      const status = lua.lua_pcall(L, args.length, 1, 0);
-      if (status !== lua.LUA_OK) {
-        const errBytes = lua.lua_tostring(L, -1);
-        const errMsg = errBytes ? to_jsstring(errBytes) : 'Runtime error';
-        lua.lua_pop(L, 1);
-        vm.errorCount++;
-        if (vm.errorCount <= 3) {
-          this.errors.push(`${vm.fileName} (${hookName}): ${errMsg}`);
-        }
-        if (vm.errorCount >= MAX_SCRIPT_ERRORS) {
-          vm.closed = true;
-          this.errors.push(`${vm.fileName}: disabled after repeated runtime errors.`);
-        }
-      } else {
-        if (lua.lua_isnumber(L, -1)) {
-          const ret = lua.lua_tointeger(L, -1);
-          if (ret > finalReturn) finalReturn = ret;
-        }
-        lua.lua_pop(L, 1);
-      }
+      const ret = this.callHookForVm(vm, hookName, args);
+      if (ret > finalReturn) finalReturn = ret;
     }
     return finalReturn;
   }
