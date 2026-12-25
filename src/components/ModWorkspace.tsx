@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   CharacterRecord,
+  DialogueConfig,
   ModImageRecord,
   ModRecord,
   ModVideoRecord,
@@ -42,9 +43,10 @@ import { ScriptsPanel } from './ScriptsPanel';
 import { ImagesPanel } from './ImagesPanel';
 import { VideosPanel } from './VideosPanel';
 import { SpritesheetGenerator } from './SpritesheetGenerator';
+import { DialogueStudio } from './DialogueStudio';
 import { buildChartRefScripts, slugifySimple } from '../lib/scriptParser';
 
-type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'videos' | 'spritesheet';
+type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'videos' | 'spritesheet' | 'dialogue';
 
 interface ModWorkspaceProps {
   mod: ModRecord;
@@ -337,6 +339,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     onUpdateMod({ ...mod, videos, updatedAt: Date.now() });
   };
 
+  const handleSaveDialogues = (dialogues: DialogueConfig[]) => {
+    onUpdateMod({ ...mod, dialogues, updatedAt: Date.now() });
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 pb-24 md:pb-12">
       {/* Hidden inputs */}
@@ -436,6 +442,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             { id: 'scripts', label: `Scripts (${mod.scripts?.length || 0})` },
             { id: 'images', label: `Images (${mod.images?.length || 0})` },
             { id: 'videos', label: `Videos (${mod.videos?.length || 0})` },
+            { id: 'dialogue', label: `Dialogue (${mod.dialogues?.length || 0})` },
             { id: 'spritesheet', label: 'Spritesheet Maker' },
           ] as const
         ).map((item) => (
@@ -878,6 +885,16 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             setFocusedCharId(selectedCharId);
             setTab('characters');
           }}
+          onToast={onToast}
+        />
+      )}
+
+      {tab === 'dialogue' && (
+        <DialogueStudio
+          modId={mod.id}
+          songs={mod.songs}
+          dialogues={mod.dialogues || []}
+          onSaveDialogues={handleSaveDialogues}
           onToast={onToast}
         />
       )}

@@ -382,6 +382,7 @@ export default function App() {
           modImages={activeMod?.images}
           modVideos={activeMod?.videos}
           modScripts={activeMod?.scripts}
+          modDialogues={activeMod?.dialogues}
           stage={activeStage}
           noteSkinAssetId={activeMod?.noteSkinAssetId}
           noteSkinXmlAssetId={activeMod?.noteSkinXmlAssetId}

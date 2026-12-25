@@ -2232,6 +2232,24 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     seekToMs(stepToTime(newStep, timing));
   };
 
+  const deleteSection = () => {
+    if (chart.notes.length <= 1) {
+      onToast('Cannot delete the last remaining section.', 'error');
+      return;
+    }
+    pushUndoSnapshot();
+    const nextNotes = chart.notes.filter((_, idx) => idx !== activeSectionIdx);
+    const next = { ...chart, notes: nextNotes };
+    chartRef.current = next;
+    setChart(next);
+    setHasChanges(true);
+    const nextIdx = Math.max(0, activeSectionIdx - 1);
+    setActiveSectionIdx(nextIdx);
+    const targetStep = sectionOffsets.offsets[nextIdx] || 0;
+    seekToMs(stepToTime(targetStep, timing));
+    onToast('Deleted section.');
+  };
+
   const copyPrevSection = () => {
     if (activeSectionIdx === 0) return;
     const prev = chart.notes[activeSectionIdx - 1];
@@ -2490,13 +2508,23 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           <h3 className="font-display text-sm font-semibold text-[#f2f4f8]">
             Section {activeSectionIdx + 1} / {chart.notes.length}
           </h3>
-          <button
-            onClick={addSection}
-            className="text-xs font-medium text-[#ff4655] hover:text-[#ff5b69] flex items-center gap-1 whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Section
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={deleteSection}
+              className="text-xs font-medium text-[#f43f5e] hover:text-[#fb7185] flex items-center gap-1 whitespace-nowrap"
+              title="Delete current section"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete
+            </button>
+            <button
+              onClick={addSection}
+              className="text-xs font-medium text-[#ff4655] hover:text-[#ff5b69] flex items-center gap-1 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add
+            </button>
+          </div>
         </div>
 
         <label className="flex items-center justify-between cursor-pointer py-1">

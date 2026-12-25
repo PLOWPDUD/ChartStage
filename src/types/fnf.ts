@@ -256,6 +256,26 @@ export interface ModVideoRecord {
   updatedAt: number;
 }
 
+export interface DialogueLine {
+  id: string;
+  portrait: string;
+  expression: string;
+  text: string;
+  boxState?: string;
+}
+
+export interface DialogueConfig {
+  id: string;
+  songId: string;
+  songSlug: string;
+  enabled: boolean;
+  boxType: 'normal' | 'pixel';
+  lines: DialogueLine[];
+  assetId?: string;
+  fileName?: string;
+  updatedAt: number;
+}
+
 export interface ModRecord {
   id: string;
   name: string;
@@ -269,6 +289,7 @@ export interface ModRecord {
   scripts?: ScriptRecord[];
   images?: ModImageRecord[];
   videos?: ModVideoRecord[];
+  dialogues?: DialogueConfig[];
   noteSkinAssetId?: string;
   noteSkinFileName?: string;
   noteSkinXmlAssetId?: string;

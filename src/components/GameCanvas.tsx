@@ -5,6 +5,8 @@ import {
   CharacterRecord,
   ChartNote,
   DEFAULT_HOLD_TIMEOUT_MS,
+  DialogueConfig,
+  DialogueLine,
   FnfEvent,
   ModImageRecord,
   ModVideoRecord,
@@ -29,6 +31,7 @@ import {
   stepToTime,
   timeToStep,
 } from '../lib/fnfParser';
+import { slugifySimple } from '../lib/scriptParser';
 import { RhythmAudioEngine } from '../lib/audioEngine';
 import {
   drawArrowShape,
@@ -55,7 +58,6 @@ import {
   LuaStrumState,
   PsychLuaRuntime,
 } from '../lib/luaEngine';
-import { slugifySimple } from '../lib/scriptParser';
 import { computeStageBgRect } from '../lib/stageTemplate';
 
 interface GameCanvasProps {
@@ -69,6 +71,7 @@ interface GameCanvasProps {
   modImages?: ModImageRecord[];
   modVideos?: ModVideoRecord[];
   modScripts?: ScriptRecord[];
+  modDialogues?: DialogueConfig[];
   stage?: StageRecord;
   noteSkinAssetId?: string;
   noteSkinXmlAssetId?: string;
@@ -212,6 +215,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   modImages,
   modVideos,
   modScripts,
+  modDialogues,
   stage,
   noteSkinAssetId,
   noteSkinXmlAssetId,
@@ -247,6 +251,72 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     shouldLoop: boolean;
     autoplayBlocked?: boolean;
   } | null>(null);
+  const [activeDialogue, setActiveDialogue] = useState<{
+    config: DialogueConfig;
+    lineIndex: number;
+    displayedText: string;
+    typing: boolean;
+    boxType: 'normal' | 'pixel';
+  } | null>(null);
+
+  useEffect(() => {
+    if (!activeDialogue) return;
+    const currentLine = activeDialogue.config.lines[activeDialogue.lineIndex];
+    if (!currentLine) return;
+    if (!activeDialogue.typing) return;
+
+    let charIdx = activeDialogue.displayedText.length;
+    if (charIdx >= currentLine.text.length) {
+      setActiveDialogue((prev) => (prev ? { ...prev, typing: false } : null));
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setActiveDialogue((prev) => {
+        if (!prev) return null;
+        const nextText = currentLine.text.slice(0, charIdx + 1);
+        const isDone = nextText.length >= currentLine.text.length;
+        return {
+          ...prev,
+          displayedText: nextText,
+          typing: !isDone,
+        };
+      });
+    }, 25);
+
+    return () => clearTimeout(timer);
+  }, [activeDialogue]);
+
+  const advanceDialogue = () => {
+    if (!activeDialogue) return;
+    const currentLine = activeDialogue.config.lines[activeDialogue.lineIndex];
+    if (activeDialogue.typing) {
+      setActiveDialogue({
+        ...activeDialogue,
+        displayedText: currentLine.text,
+        typing: false,
+      });
+      return;
+    }
+
+    const nextIdx = activeDialogue.lineIndex + 1;
+    if (nextIdx < activeDialogue.config.lines.length) {
+      setActiveDialogue({
+        ...activeDialogue,
+        lineIndex: nextIdx,
+        displayedText: '',
+        typing: true,
+      });
+    } else {
+      setActiveDialogue(null);
+      beginCountdownOrPlay(0);
+    }
+  };
+
+  const skipDialogue = () => {
+    setActiveDialogue(null);
+    beginCountdownOrPlay(0);
+  };
 
   const assetsRef = useRef<{
     player: LoadedCharacterAssets | null;
@@ -417,6 +487,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     keysJustPressed: new Set<string>(),
     cutsceneWaitMode: 'none' as 'none' | 'countdown' | 'midSong' | 'endSong',
     seenCutscene: false,
+    seenDialogue: false,
     endCutsceneHandled: false,
   });
 
@@ -1997,6 +2068,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sim.cutsceneWaitMode = 'none';
     sim.endCutsceneHandled = false;
     sim.seenCutscene = initialMs > 0;
+    sim.seenDialogue = initialMs > 0;
+    const songDialogue = initialMs === 0 ? modDialogues?.find((d) => d.songId === song.id || d.songSlug === slugifySimple(song.title)) : null;
+    if (songDialogue && songDialogue.enabled !== false && songDialogue.lines && songDialogue.lines.length > 0 && !sim.seenDialogue) {
+      sim.seenDialogue = true;
+      sim.running = false;
+      sim.countdownActive = false;
+      setActiveDialogue({
+        config: songDialogue,
+        lineIndex: 0,
+        displayedText: '',
+        typing: true,
+        boxType: songDialogue.boxType || 'normal',
+      });
+      engineRef.current?.stop();
+      return;
+    }
     cutscenePendingStartMsRef.current = initialMs;
     setActiveCutscene(null);
     setPaused(false);
@@ -2768,6 +2855,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         simRef.current.keysJustPressed.add(luaKey);
       }
       if (e.repeat) return;
+      if (activeDialogue) {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          advanceDialogue();
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          skipDialogue();
+        }
+        return;
+      }
       if (simRef.current.cutsceneWaitMode !== 'none') {
         if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') {
           e.preventDefault();
@@ -4408,6 +4505,64 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               >
                 Done
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Story Mode Dialogue Box Overlay */}
+      {activeDialogue && (
+        <div
+          className="absolute inset-0 z-50 flex items-end justify-center pb-12 px-6 bg-black/60 backdrop-blur-sm select-none cursor-pointer"
+          onClick={advanceDialogue}
+        >
+          <div
+            className={`w-full max-w-4xl p-6 rounded-2xl shadow-2xl transition-all relative ${
+              activeDialogue.boxType === 'pixel'
+                ? 'bg-[#151720] border-4 border-[#ff477e] font-mono rounded-none'
+                : 'bg-[#12141c]/95 border-2 border-[#373d4e] font-sans'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="absolute top-4 right-4 flex items-center gap-2">
+              <button
+                onClick={skipDialogue}
+                className="px-3 py-1 text-xs font-bold uppercase tracking-wider bg-[#222634] hover:bg-[#ff477e] text-[#f2f4f8] rounded-lg transition-colors"
+              >
+                Skip Dialogue (Esc)
+              </button>
+            </div>
+
+            <div className="flex items-start gap-6">
+              <div className="w-24 h-24 sm:w-32 sm:h-32 shrink-0 bg-[#1e2230] rounded-xl border-2 border-[#2f3548] flex items-center justify-center overflow-hidden shadow-inner relative">
+                <div className="text-center p-2">
+                  <div className="text-xs uppercase font-extrabold text-[#939aab]">
+                    {activeDialogue.config.lines[activeDialogue.lineIndex]?.portrait || 'Dad'}
+                  </div>
+                  <div className="text-[10px] text-[#ff477e] mt-1">
+                    {activeDialogue.config.lines[activeDialogue.lineIndex]?.expression || 'talk'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-[100px] flex flex-col justify-between">
+                <div>
+                  <div className="text-sm font-bold text-[#ff477e] uppercase tracking-wide mb-1">
+                    {activeDialogue.config.lines[activeDialogue.lineIndex]?.portrait || 'Character'}
+                  </div>
+                  <p className="text-lg sm:text-xl text-[#f2f4f8] font-medium leading-relaxed">
+                    {activeDialogue.displayedText}
+                    {activeDialogue.typing && (
+                      <span className="inline-block w-2.5 h-5 bg-[#ff477e] ml-1 animate-pulse" />
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between mt-4 pt-3 border-t border-[#222634] text-xs text-[#939aab]">
+                  <span>Line {activeDialogue.lineIndex + 1} of {activeDialogue.config.lines.length}</span>
+                  <span className="text-[#ff477e] font-semibold">Press Enter / Space or Click to continue</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>

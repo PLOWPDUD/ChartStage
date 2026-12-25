@@ -1,6 +1,8 @@
 import JSZip from 'jszip';
 import {
   CharacterRecord,
+  DialogueConfig,
+  DialogueLine,
   FnfEvent,
   ModImageRecord,
   ModRecord,
@@ -247,6 +249,22 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
       zip.file(targetPath, asset.blob);
       assetRefs[script.assetId] = targetPath;
     }
+  }
+
+  for (const dlg of mod.dialogues || []) {
+    if (!dlg.enabled || dlg.lines.length === 0) continue;
+    const songRec = mod.songs.find((s) => s.id === dlg.songId);
+    const sSlug = songRec ? slugify(songRec.title) : dlg.songSlug || 'song';
+    const payload = {
+      dialogue: dlg.lines.map((l) => ({
+        portrait: l.portrait,
+        expression: l.expression,
+        text: l.text,
+        boxState: l.boxState || 'normal',
+      })),
+      boxType: dlg.boxType,
+    };
+    zip.file(`data/${sSlug}/dialogue.json`, JSON.stringify(payload, null, 2));
   }
 
   for (const img of mod.images || []) {
