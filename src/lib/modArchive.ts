@@ -1,9 +1,10 @@
 import JSZip from 'jszip';
 import {
   CharacterRecord,
+  DialogueCharacterRecord,
   DialogueConfig,
-  DialogueLine,
   FnfEvent,
+  ModFileRecord,
   ModImageRecord,
   ModRecord,
   ModVideoRecord,
@@ -28,6 +29,12 @@ import {
   stepToTime,
 } from './fnfParser';
 import {
+  parsePsychDialogueCharJson,
+  parsePsychDialogueJson,
+  serializePsychDialogueCharJson,
+  serializePsychDialogueJson,
+} from './dialogueHelper';
+import {
   buildChartRefScripts,
   isScriptFilePath,
   parseScriptFile,
@@ -49,6 +56,49 @@ function slugify(value: string): string {
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'item'
   );
+}
+
+export function normalizeFolderPath(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .join('/');
+}
+
+function collectParentFolders(paths: string[]): string[] {
+  const set = new Set<string>();
+  for (const raw of paths) {
+    const clean = normalizeFolderPath(raw);
+    if (!clean) continue;
+    const parts = clean.split('/');
+    parts.pop(); // drop filename
+    let cur = '';
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      set.add(cur);
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+function findSharedTopRoot(paths: string[]): string {
+  const valid = paths.map((p) => normalizeFolderPath(p)).filter(Boolean);
+  if (valid.length === 0) return '';
+  const standardTop = new Set([
+    'assets', 'data', 'songs', 'characters', 'stages', 'scripts',
+    'images', 'videos', 'sounds', 'music', 'fonts', 'weeks',
+    'custom_events', 'custom_notetypes', 'custom_characters',
+  ]);
+  const firstParts = valid.map((p) => p.split('/')[0]);
+  const candidate = firstParts[0];
+  if (!candidate || standardTop.has(candidate.toLowerCase())) return '';
+  if (valid.every((p) => p.includes('/') && p.split('/')[0] === candidate)) {
+    return candidate;
+  }
+  return '';
 }
 
 function getExt(fileName?: string, fallback = 'bin'): string {
@@ -119,10 +169,12 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
   for (const song of mod.songs) {
     const songSlug = slugify(song.title);
     const diffSlug = slugify(song.difficulty || 'normal');
+    const customDir = normalizeFolderPath(song.targetFolder);
+    const dataDir = customDir || `data/${songSlug}`;
     const chartPath =
       diffSlug === 'normal'
-        ? `data/${songSlug}/${songSlug}.json`
-        : `data/${songSlug}/${songSlug}-${diffSlug}.json`;
+        ? `${dataDir}/${songSlug}.json`
+        : `${dataDir}/${songSlug}-${diffSlug}.json`;
     zip.file(chartPath, exportFnfChartJson(song.chart));
 
     if (song.instAssetId) {
@@ -145,7 +197,8 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
 
   for (const char of mod.characters) {
     const charSlug = slugify(char.name);
-    zip.file(`characters/${charSlug}.json`, exportPsychCharacterJson(char));
+    const charDir = normalizeFolderPath(char.targetFolder) || 'characters';
+    zip.file(`${charDir}/${charSlug}.json`, exportPsychCharacterJson(char));
 
     if (char.spriteAssetId) {
       const asset = await getAsset(char.spriteAssetId);
@@ -230,11 +283,12 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
       }
       exportedScriptIds.add(linkedScript.id);
     }
-    const jsonPath = `stages/${stageSlug}.json`;
+    const stageDir = normalizeFolderPath(stage.sourceDir) || 'stages';
+    const jsonPath = `${stageDir}/${stageSlug}.json`;
     const luaPath =
       linkedScript?.path && !linkedScript.path.startsWith('/')
         ? linkedScript.path
-        : `stages/${stageSlug}.lua`;
+        : `${stageDir}/${stageSlug}.lua`;
     exportedPathsLower.add(luaPath.toLowerCase());
     zip.file(jsonPath, buildStageTemplateJson(stageForExport, imgDims));
     zip.file(luaPath, syncStageSettingsToLua(existingLuaText, stageForExport, imgDims));
@@ -255,16 +309,32 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
     if (!dlg.enabled || dlg.lines.length === 0) continue;
     const songRec = mod.songs.find((s) => s.id === dlg.songId);
     const sSlug = songRec ? slugify(songRec.title) : dlg.songSlug || 'song';
-    const payload = {
-      dialogue: dlg.lines.map((l) => ({
-        portrait: l.portrait,
-        expression: l.expression,
-        text: l.text,
-        boxState: l.boxState || 'normal',
-      })),
-      boxType: dlg.boxType,
-    };
-    zip.file(`data/${sSlug}/dialogue.json`, JSON.stringify(payload, null, 2));
+    const dlgDir = normalizeFolderPath(dlg.targetFolder) || `data/${sSlug}`;
+    const payload = serializePsychDialogueJson(dlg);
+    zip.file(`${dlgDir}/${dlg.fileName || 'dialogue.json'}`, JSON.stringify(payload, null, 2));
+  }
+
+  for (const dc of mod.dialogueCharacters || []) {
+    const safeName = (dc.name || 'character').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dcDir = normalizeFolderPath(dc.targetFolder) || 'images/dialogue';
+    const payload = serializePsychDialogueCharJson(dc);
+    zip.file(`${dcDir}/${safeName}.json`, JSON.stringify(payload, null, 2));
+    if (dc.spriteAssetId) {
+      const spriteAsset = await getAsset(dc.spriteAssetId);
+      if (spriteAsset) {
+        const sFile = dc.spriteFileName || `${dc.image || safeName}.png`;
+        zip.file(`${dcDir}/${sFile}`, spriteAsset.blob);
+        assetRefs[dc.spriteAssetId] = `${dcDir}/${sFile}`;
+      }
+    }
+    if (dc.xmlAssetId) {
+      const xmlAsset = await getAsset(dc.xmlAssetId);
+      if (xmlAsset) {
+        const xFile = dc.xmlFileName || `${dc.image || safeName}.xml`;
+        zip.file(`${dcDir}/${xFile}`, xmlAsset.blob);
+        assetRefs[dc.xmlAssetId] = `${dcDir}/${xFile}`;
+      }
+    }
   }
 
   for (const img of mod.images || []) {
@@ -285,6 +355,24 @@ export async function exportModToZip(mod: ModRecord): Promise<Blob> {
       zip.file(targetPath, asset.blob);
       assetRefs[vid.assetId] = targetPath;
     }
+  }
+
+  for (const extra of mod.extraFiles || []) {
+    if (!extra.assetId) continue;
+    const asset = await getAsset(extra.assetId);
+    if (asset) {
+      const targetPath = normalizeFolderPath(extra.path) || extra.name;
+      if (targetPath && !zip.file(targetPath)) {
+        zip.file(targetPath, asset.blob);
+        assetRefs[extra.assetId] = targetPath;
+      }
+    }
+  }
+
+  // Ensure any empty custom or imported folders are preserved in the zip
+  for (const folder of mod.folders || []) {
+    const clean = normalizeFolderPath(folder);
+    if (clean) zip.folder(clean);
   }
 
   zip.file('chartstage-mod.json', JSON.stringify({ mod, assetRefs }, null, 2));
@@ -467,6 +555,24 @@ async function importModFromSource(
       }
     }
 
+    const extraFiles: ModFileRecord[] = [];
+    for (const ef of sourceMod.extraFiles || []) {
+      const mapped = remap(ef.assetId);
+      if (mapped) {
+        extraFiles.push({ ...ef, id: makeId('file'), assetId: mapped });
+      }
+    }
+    const relPathsForFolders = allPaths.map((p) => {
+      const norm = p.replace(/\\/g, '/');
+      return prefix && norm.startsWith(prefix) ? norm.slice(prefix.length) : norm;
+    });
+    const mergedFolders = Array.from(
+      new Set([
+        ...(sourceMod.folders || []).map((f) => normalizeFolderPath(f)).filter(Boolean),
+        ...collectParentFolders(relPathsForFolders),
+      ])
+    ).sort((a, b) => a.localeCompare(b));
+
     const importedMod: ModRecord = {
       ...sourceMod,
       id: newModId,
@@ -475,6 +581,8 @@ async function importModFromSource(
       stages,
       scripts,
       videos,
+      extraFiles,
+      folders: mergedFolders,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -1436,6 +1544,122 @@ async function importModFromSource(
     }
   }
 
+  // Detect Psych Engine song dialogues under data/<song>/dialogue.json
+  const dialogues: DialogueConfig[] = [];
+  const dialoguePaths = allPaths.filter((p) => /(^|\/)data\/([^/]+)\/dialogue\.json$/i.test(p));
+  for (const dlgPath of dialoguePaths) {
+    try {
+      const m = dlgPath.match(/(^|\/)data\/([^/]+)\/dialogue\.json$/i);
+      const folderSlug = slugify(m?.[2] || 'song');
+      const text = await readText(dlgPath);
+      const { lines, boxType } = parsePsychDialogueJson(text);
+      if (lines.length === 0) continue;
+      const matchedSong = linkedSongs.find((s) => slugify(s.title) === folderSlug);
+      dialogues.push({
+        id: makeId('dlg'),
+        songId: matchedSong?.id || '',
+        songSlug: folderSlug,
+        enabled: true,
+        boxType,
+        lines,
+        fileName: 'dialogue.json',
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // skip malformed dialogue.json
+    }
+  }
+
+  // Detect Psych Engine dialogue portrait definitions under images/dialogue(s)/*.json
+  const dialogueCharacters: DialogueCharacterRecord[] = [];
+  const dlgCharPaths = allPaths.filter((p) => /(^|\/)(images\/)?dialogues?\/[^/]+\.json$/i.test(p));
+  for (const dcPath of dlgCharPaths) {
+    try {
+      const fileName = dcPath.split('/').pop() || 'character.json';
+      const stem = fileName.replace(/\.json$/i, '');
+      const text = await readText(dcPath);
+      const parsed = parsePsychDialogueCharJson(text, stem);
+      const matchImg = images.find((im) => {
+        const imStem = im.fileName.replace(/\.[^.]+$/, '').toLowerCase();
+        return imStem === parsed.image.toLowerCase() || imStem === stem.toLowerCase();
+      });
+      if (matchImg) {
+        parsed.spriteAssetId = matchImg.assetId;
+        parsed.spriteFileName = matchImg.fileName;
+        parsed.xmlAssetId = matchImg.xmlAssetId;
+        if (matchImg.xmlAssetId) {
+          parsed.xmlFileName = `${matchImg.fileName.replace(/\.[^.]+$/, '')}.xml`;
+        }
+      }
+      dialogueCharacters.push(parsed);
+    } catch {
+      // skip malformed portrait JSON
+    }
+  }
+
+  // Collect full imported folder hierarchy + store any remaining unmapped files (weeks, pack.json, sounds, fonts, etc.)
+  const sharedRoot = findSharedTopRoot(allPaths);
+  const stripRoot = (p: string) => {
+    const clean = normalizeFolderPath(p);
+    return sharedRoot && clean.startsWith(`${sharedRoot}/`)
+      ? clean.slice(sharedRoot.length + 1)
+      : clean;
+  };
+  const importedFolders = collectParentFolders(allPaths.map(stripRoot));
+
+  const claimedPathsLower = new Set<string>();
+  const claimPath = (p?: string) => {
+    if (!p) return;
+    claimedPathsLower.add(normalizeFolderPath(p).toLowerCase());
+  };
+  for (const sc of scripts) claimPath(sc.path);
+  for (const im of images) {
+    claimPath(im.path);
+    if (im.xmlAssetId) {
+      claimPath(im.path.replace(/\.[^.]+$/, '.xml'));
+    }
+  }
+  for (const vd of videos) claimPath(vd.path);
+
+  const extraFiles: ModFileRecord[] = [];
+  for (const rawP of allPaths) {
+    const rel = stripRoot(rawP);
+    if (!rel) continue;
+    const relLower = rel.toLowerCase();
+    // Skip files already tracked in structured sections
+    if (claimedPathsLower.has(relLower)) continue;
+    if (/(^|\/)chartstage-mod\.json$/i.test(relLower)) continue;
+    if (/(^|\/)data\/[^/]+\/[^/]+\.json$/i.test(relLower)) continue;
+    if (/(^|\/)songs\/[^/]+\/(inst|voices)\.(ogg|mp3|wav|m4a)$/i.test(relLower)) continue;
+    if (/(^|\/)(custom_)?characters\/[^/]+\.json$/i.test(relLower)) continue;
+    if (/(^|\/)stages\/[^/]+\.(json|lua)$/i.test(relLower)) continue;
+    if (/(^|\/)images\/characters\/[^/]+\.(png|jpg|jpeg|webp|xml)$/i.test(relLower)) continue;
+    if (/(^|\/)images\/icons\/[^/]+\.(png|jpg|jpeg|webp)$/i.test(relLower)) continue;
+    if (/(^|\/)images\/stages\/[^/]+\.(png|jpg|jpeg|webp)$/i.test(relLower)) continue;
+    if (/(^|\/)(images\/)?dialogues?\/[^/]+\.json$/i.test(relLower)) continue;
+    if (/\.(mp4|m4v|webm|mov)$/i.test(relLower) && /(^|\/)(videos|data|songs)\//i.test(relLower)) continue;
+    if (isScriptFilePath(rel)) continue;
+
+    // Limit individual extra blob size to keep IndexedDB fast (skip huge >25MB binaries)
+    try {
+      const blob = await readBlob(rawP);
+      if (blob.size > 25 * 1024 * 1024) continue;
+      const fileName = rel.split('/').pop() || rel;
+      const saved = await saveAsset(newModId, blob, fileName, mimeFromExt(rel));
+      extraFiles.push({
+        id: makeId('file'),
+        name: fileName,
+        path: rel,
+        assetId: saved.id,
+        mimeType: saved.mimeType,
+        size: blob.size,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // skip unreadable extra file
+    }
+  }
+
   const importedMod: ModRecord = {
     id: newModId,
     name: modName,
@@ -1449,6 +1673,10 @@ async function importModFromSource(
     scripts,
     images,
     videos,
+    dialogues,
+    dialogueCharacters,
+    folders: importedFolders,
+    extraFiles,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };

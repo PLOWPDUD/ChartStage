@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   sustainOpacity: 0.7,
   showJudgements: true,
   showTimingMs: true,
+  performanceMode: 'auto',
   audioOffsetMs: 0,
   instVolume: 0.85,
   voicesVolume: 0.9,
@@ -209,6 +210,12 @@ export function loadSettings(): PlayerSettings {
         parsed.touchPadSize === 'large'
           ? parsed.touchPadSize
           : DEFAULT_SETTINGS.touchPadSize,
+      performanceMode:
+        parsed.performanceMode === 'auto' ||
+        parsed.performanceMode === 'high' ||
+        parsed.performanceMode === 'low'
+          ? parsed.performanceMode
+          : DEFAULT_SETTINGS.performanceMode,
       keybinds:
         Array.isArray(parsed.keybinds) && parsed.keybinds.length === 4
           ? (parsed.keybinds as [string, string, string, string])

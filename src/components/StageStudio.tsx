@@ -589,7 +589,7 @@ export const StageStudio: React.FC<StageStudioProps> = ({
                       key={shotKey}
                       type="button"
                       onClick={() => setCameraShot(shotKey)}
-                      className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium transition-colors ${
+                      className={`min-h-[38px] px-3 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
                         cameraShot === shotKey
                           ? 'bg-[#252936] text-white border border-[#4c5368]'
                           : 'bg-[#0d0e12] text-[#939aab] hover:text-white border border-[#272b36]'
@@ -671,8 +671,10 @@ export const StageStudio: React.FC<StageStudioProps> = ({
                             };
                             previewRef.current?.setPointerCapture?.(e.pointerId);
                           }}
-                          className="absolute -right-2 -bottom-2 w-5 h-5 rounded-md bg-[#06b6d4] border-2 border-[#081016] shadow cursor-nwse-resize"
-                        />
+                          className="absolute -right-4 -bottom-4 w-10 h-10 flex items-center justify-center touch-canvas cursor-nwse-resize"
+                        >
+                          <span className="w-5 h-5 rounded-md bg-[#06b6d4] border-2 border-[#081016] shadow block" />
+                        </button>
                       )}
                     </div>
                   ) : (

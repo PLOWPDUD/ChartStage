@@ -15,6 +15,7 @@ import {
   NOTE_COLORS,
   NOTE_LABELS,
   NoteLane,
+  PerformanceMode,
   PlayerSettings,
   TouchControlsMode,
   TouchPadSize,
@@ -353,6 +354,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         patch.touchPadSize = parsed.touchPadSize;
       }
       if (
+        parsed.performanceMode === 'auto' ||
+        parsed.performanceMode === 'high' ||
+        parsed.performanceMode === 'low'
+      ) {
+        patch.performanceMode = parsed.performanceMode;
+      }
+      if (
         Array.isArray(parsed.keybinds) &&
         parsed.keybinds.length === 4 &&
         parsed.keybinds.every((c) => typeof c === 'string')
@@ -578,6 +586,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               value={sustainVal}
               onChange={(v) => onUpdateSettings({ sustainOpacity: Number(v.toFixed(2)) })}
             />
+            <div className="pt-2 border-t border-[#272b36]/70 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-[#f2f4f8]">Render Quality &amp; Mobile FPS</div>
+                  <div className="text-xs text-[#939aab] mt-0.5">
+                    Auto caps pixel density and downscales giant stage sheets on phones to keep 60 FPS smooth.
+                  </div>
+                </div>
+                <div className="inline-flex rounded-lg bg-[#0d0e12] border border-[#272b36] p-1 gap-1">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'high', label: 'High' },
+                      { id: 'low', label: 'Low-Lag' },
+                    ] as Array<{ id: PerformanceMode; label: string }>
+                  ).map((opt) => {
+                    const active = (settings.performanceMode || 'auto') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ performanceMode: opt.id })}
+                        className={`min-h-[36px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#ff4655] text-white'
+                            : 'text-[#939aab] hover:text-[#f2f4f8]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="rounded-2xl border border-[#272b36] bg-[#15171e] divide-y divide-[#272b36] overflow-hidden">

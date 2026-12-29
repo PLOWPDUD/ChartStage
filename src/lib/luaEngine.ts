@@ -1770,6 +1770,24 @@ export class PsychLuaRuntime {
   }
 }
 
+const luaSparrowFrameCache = new WeakMap<LuaSpriteObject['sparrowFrames'], Map<string, LuaSpriteObject['sparrowFrames']>>();
+
+function getCachedLuaSparrowFrames(
+  frames: LuaSpriteObject['sparrowFrames'],
+  pref: string
+): LuaSpriteObject['sparrowFrames'] {
+  let byPref = luaSparrowFrameCache.get(frames);
+  if (!byPref) {
+    byPref = new Map();
+    luaSparrowFrameCache.set(frames, byPref);
+  }
+  const hit = byPref.get(pref);
+  if (hit) return hit;
+  const matched = frames.filter((f) => f.name.toLowerCase().startsWith(pref));
+  byPref.set(pref, matched);
+  return matched;
+}
+
 export function drawLuaSpriteObject(
   ctx: CanvasRenderingContext2D,
   obj: LuaSpriteObject,
@@ -1778,12 +1796,15 @@ export function drawLuaSpriteObject(
   camFollowX = 0,
   camFollowY = 0
 ): void {
+  const alpha = Math.max(0, Math.min(1, obj.alpha));
+  if (alpha <= 0.002) return;
+
   const vxToPxX = viewW / 1280;
   const vxToPxY = viewH / 720;
   const scaleAvg = Math.min(vxToPxX, vxToPxY);
 
   ctx.save();
-  ctx.globalAlpha *= Math.max(0, Math.min(1, obj.alpha));
+  ctx.globalAlpha *= alpha;
   ctx.globalCompositeOperation = obj.blend || 'source-over';
   ctx.imageSmoothingEnabled = obj.antialiasing;
 
@@ -1847,7 +1868,7 @@ export function drawLuaSpriteObject(
   } else if (obj.sparrowFrames.length > 0 && obj.curAnim) {
     const anim = obj.animations.get(obj.curAnim);
     const pref = (anim?.prefix || obj.curAnim).toLowerCase();
-    const matched = obj.sparrowFrames.filter((f) => f.name.toLowerCase().startsWith(pref));
+    const matched = getCachedLuaSparrowFrames(obj.sparrowFrames, pref);
     if (matched.length > 0) {
       const fps = Math.max(1, anim?.fps || 24);
       const elapsed = Math.max(0, (performance.now() - obj.animStartMs) / 1000);

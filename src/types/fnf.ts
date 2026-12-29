@@ -117,6 +117,7 @@ export interface SongRecord {
   voicesAssetId?: string;
   instFileName?: string;
   voicesFileName?: string;
+  targetFolder?: string;
   /** Stored natively in FNF section format for lossless import/export */
   chart: FnfSongData;
   updatedAt: number;
@@ -164,6 +165,7 @@ export interface CharacterRecord {
   xmlAssetId?: string;
   xmlFileName?: string;
   jsonFileName?: string;
+  targetFolder?: string;
   iconAssetId?: string;
   iconFileName?: string;
   winIconAssetId?: string;
@@ -262,6 +264,33 @@ export interface DialogueLine {
   expression: string;
   text: string;
   boxState?: string;
+  speed?: number;
+  sound?: string;
+}
+
+export interface DialoguePortraitAnim {
+  anim: string;
+  loop_name: string;
+  idle_name: string;
+  loop_offsets: [number, number];
+  idle_offsets: [number, number];
+}
+
+export interface DialogueCharacterRecord {
+  id: string;
+  name: string;
+  dialogue_pos: 'left' | 'center' | 'right';
+  no_antialiasing: boolean;
+  image: string;
+  position: [number, number];
+  scale: number;
+  animations: DialoguePortraitAnim[];
+  spriteAssetId?: string;
+  spriteFileName?: string;
+  xmlAssetId?: string;
+  xmlFileName?: string;
+  targetFolder?: string;
+  updatedAt: number;
 }
 
 export interface DialogueConfig {
@@ -273,6 +302,17 @@ export interface DialogueConfig {
   lines: DialogueLine[];
   assetId?: string;
   fileName?: string;
+  targetFolder?: string;
+  updatedAt: number;
+}
+
+export interface ModFileRecord {
+  id: string;
+  name: string;
+  path: string;
+  assetId: string;
+  mimeType: string;
+  size: number;
   updatedAt: number;
 }
 
@@ -290,6 +330,9 @@ export interface ModRecord {
   images?: ModImageRecord[];
   videos?: ModVideoRecord[];
   dialogues?: DialogueConfig[];
+  dialogueCharacters?: DialogueCharacterRecord[];
+  folders?: string[];
+  extraFiles?: ModFileRecord[];
   noteSkinAssetId?: string;
   noteSkinFileName?: string;
   noteSkinXmlAssetId?: string;
@@ -315,6 +358,7 @@ export interface AssetRecord {
 export type TouchControlsMode = 'auto' | 'always' | 'off';
 export type TouchPadSize = 'compact' | 'normal' | 'large';
 export type WaveformSource = 'inst' | 'voices' | 'both';
+export type PerformanceMode = 'auto' | 'high' | 'low';
 
 export interface PlayerSettings {
   downscroll: boolean;
@@ -334,6 +378,7 @@ export interface PlayerSettings {
   sustainOpacity?: number;
   showJudgements?: boolean;
   showTimingMs?: boolean;
+  performanceMode?: PerformanceMode;
   audioOffsetMs: number;
   instVolume: number;
   voicesVolume: number;

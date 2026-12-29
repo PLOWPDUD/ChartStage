@@ -92,6 +92,17 @@
   background: #3d4455;
 }
 
+@keyframes dialogueAngryShake {
+  0%, 100% { transform: translate(-50%, 0); }
+  25% { transform: translate(calc(-50% - 2px), 1px); }
+  50% { transform: translate(calc(-50% + 2px), -1px); }
+  75% { transform: translate(calc(-50% - 1px), -1px); }
+}
+
+.dialogue-angry-shake {
+  animation: dialogueAngryShake 0.14s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

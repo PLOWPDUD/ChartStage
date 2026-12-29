@@ -36,6 +36,7 @@ import {
 } from '../lib/spriteRenderer';
 import { saveAsset } from '../lib/storage';
 import { triggerDownload } from '../lib/modArchive';
+import { getOptimalCanvasDpr } from '../lib/perf';
 import { SparrowFrameThumb } from './SparrowFrameThumb';
 
 interface CharacterStudioProps {
@@ -132,6 +133,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
   const [newAnimName, setNewAnimName] = useState('');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const animStartRef = useRef<number>(performance.now());
   const assetsRef = useRef<LoadedCharacterAssets | null>(null);
   const draftRef = useRef<CharacterRecord | null>(draft);
@@ -241,21 +243,36 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!ctx) return;
+
+    const syncCanvasSize = () => {
+      const dpr = getOptimalCanvasDpr();
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w > 0 && h > 0) {
+        const tw = Math.round(w * dpr);
+        const th = Math.round(h * dpr);
+        if (canvas.width !== tw || canvas.height !== th) {
+          canvas.width = tw;
+          canvas.height = th;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        canvasSizeRef.current = { w, h };
+      }
+    };
+
+    syncCanvasSize();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncCanvasSize);
+      ro.observe(canvas);
+    }
 
     const render = (now: number) => {
       const currentDraft = draftRef.current;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
+      const { w, h } = canvasSizeRef.current;
       if (currentDraft && w > 0 && h > 0) {
-        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-          canvas.width = Math.round(w * dpr);
-          canvas.height = Math.round(h * dpr);
-        }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
         // Background studio grid
         ctx.fillStyle = '#0d0e12';
         ctx.fillRect(0, 0, w, h);
@@ -336,7 +353,10 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
     };
 
     rafRef.current = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      ro?.disconnect();
+    };
   }, [Boolean(draft), activeAnim, onionSkin, beatBop]);
 
   const createCharacter = () => {
@@ -401,8 +421,8 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
     const canvas = canvasRef.current;
     if (!drag || !current || !canvas || drag.pointerId !== e.pointerId) return;
 
-    const w = Math.max(1, canvas.clientWidth);
-    const h = Math.max(1, canvas.clientHeight);
+    const w = Math.max(1, canvasSizeRef.current.w || canvas.clientWidth);
+    const h = Math.max(1, canvasSizeRef.current.h || canvas.clientHeight);
     const baseScale = Math.min(w, h) / 420;
     const dxPx = e.clientX - drag.startClientX;
     const dyPx = e.clientY - drag.startClientY;
@@ -794,7 +814,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
                       <button
                         type="button"
                         onClick={() => setDragTarget('position')}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                        className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                           dragTarget === 'position'
                             ? 'bg-[#1c1f29] text-[#f2f4f8]'
                             : 'text-[#939aab] hover:text-[#f2f4f8]'
@@ -805,7 +825,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({
                       <button
                         type="button"
                         onClick={() => setDragTarget('offset')}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                        className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                           dragTarget === 'offset'
                             ? 'bg-[#1c1f29] text-[#f2f4f8]'
                             : 'text-[#939aab] hover:text-[#f2f4f8]'

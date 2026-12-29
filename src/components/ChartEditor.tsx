@@ -27,6 +27,7 @@ import {
   Users,
   ClipboardPaste,
   Magnet,
+  Hand,
 } from 'lucide-react';
 import {
   CharacterRecord,
@@ -59,6 +60,7 @@ import {
   timeToStep,
 } from '../lib/fnfParser';
 import { extractWaveformPeaks, RhythmAudioEngine, WaveformPeaks } from '../lib/audioEngine';
+import { getOptimalCanvasDpr, isMobileOrCoarseDevice } from '../lib/perf';
 import { getAsset, saveAsset } from '../lib/storage';
 import { triggerDownload } from '../lib/modArchive';
 
@@ -78,7 +80,7 @@ interface ChartEditorProps {
   onToast: (message: string, tone?: 'ok' | 'error') => void;
 }
 
-type EditorTool = 'draw' | 'move' | 'select' | 'erase' | 'sustain' | 'event';
+type EditorTool = 'draw' | 'pan' | 'move' | 'select' | 'erase' | 'sustain' | 'event';
 
 const HURT_NOTE_TYPE = 'Hurt Note';
 const GF_NOTE_TYPE = 'GF Sing';
@@ -363,6 +365,15 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const autoSaveTimerRef = useRef<number | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasMetricsRef = useRef({
+    w: 800,
+    h: 600,
+    dpr: getOptimalCanvasDpr(settings.performanceMode),
+  });
+  const seekInputRef = useRef<HTMLInputElement | null>(null);
+  const timeReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const activeSectionIdxRef = useRef(activeSectionIdx);
+  activeSectionIdxRef.current = activeSectionIdx;
   const engineRef = useRef<RhythmAudioEngine | null>(null);
   const rafRef = useRef<number>(0);
   const currentMsRef = useRef(0);
@@ -375,6 +386,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const freeMoveRef = useRef(freeMove);
   const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const panDragRef = useRef<{ pointerId: number; lastClientY: number } | null>(null);
   const dragSustainRef = useRef<{
     secIdx: number;
     noteIdx: number;
@@ -569,6 +581,8 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     setVoicesName(song.voicesFileName || '');
     setCurrentMs(0);
     currentMsRef.current = 0;
+    syncScrubUi(0);
+    activeSectionIdxRef.current = 0;
     setActiveSectionIdx(0);
     setIsPlaying(false);
     setHasChanges(false);
@@ -580,6 +594,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     dragEventRef.current = null;
     groupDragRef.current = null;
     marqueeRef.current = null;
+    panDragRef.current = null;
     multiSelectedRef.current.clear();
     setSelectedCount(0);
     setEditingEventIdx(null);
@@ -588,6 +603,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     syncHistoryMeta();
     setAutoSaveLabel('idle');
   }, [song.id]);
+
+  useEffect(() => {
+    setCanvasCursor(
+      tool === 'pan' || tool === 'move' ? 'grab' : tool === 'event' ? 'copy' : 'crosshair'
+    );
+  }, [tool]);
 
   // Unsaved changes browser warning + gentle debounced auto-save draft
   useEffect(() => {
@@ -724,13 +745,37 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     }
   };
 
+  const syncScrubUi = (ms: number) => {
+    if (seekInputRef.current) {
+      seekInputRef.current.value = String(Math.min(durationMs, Math.max(0, ms)));
+    }
+    if (timeReadoutRef.current) {
+      timeReadoutRef.current.textContent = formatTimeMs(ms);
+    }
+  };
+
+  const scrubToMsDirect = (ms: number) => {
+    const clamped = Math.max(0, Math.min(durationMs, ms));
+    currentMsRef.current = clamped;
+    syncScrubUi(clamped);
+    engineRef.current?.seek(clamped);
+    const step = timeToStep(clamped, timingRef.current);
+    const secIdx = findSectionIndexForStep(step);
+    if (secIdx !== activeSectionIdxRef.current) {
+      activeSectionIdxRef.current = secIdx;
+      setActiveSectionIdx(secIdx);
+    }
+  };
+
   const seekToMs = (ms: number) => {
     const clamped = Math.max(0, Math.min(durationMs, ms));
     currentMsRef.current = clamped;
     setCurrentMs(clamped);
+    syncScrubUi(clamped);
     engineRef.current?.seek(clamped);
     const step = timeToStep(clamped, timingRef.current);
     const secIdx = findSectionIndexForStep(step);
+    activeSectionIdxRef.current = secIdx;
     setActiveSectionIdx(secIdx);
   };
 
@@ -1287,11 +1332,27 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         const pts = Array.from(touchPointersRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         pinchStartRef.current = { dist: Math.max(1, dist), zoom: zoomRef.current };
+        panDragRef.current = null;
         dragSustainRef.current = null;
         dragMoveRef.current = null;
         groupDragRef.current = null;
         dragEventRef.current = null;
         marqueeRef.current = null;
+        return;
+      }
+    }
+
+    // Pan tool OR touch swipe anywhere along the left ruler strip scrolls the chart smoothly
+    const canvasEl = canvasRef.current;
+    if (canvasEl && e.button !== 2) {
+      const rect = canvasEl.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const { gridStartX } = getGridMetrics(rect.width);
+      if (tool === 'pan' || px < gridStartX) {
+        e.preventDefault();
+        panDragRef.current = { pointerId: e.pointerId, lastClientY: e.clientY };
+        setCanvasCursor('grabbing');
+        canvasEl.setPointerCapture?.(e.pointerId);
         return;
       }
     }
@@ -1519,6 +1580,17 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       }
     }
 
+    const panDrag = panDragRef.current;
+    if (panDrag && e.pointerId === panDrag.pointerId) {
+      const dy = e.clientY - panDrag.lastClientY;
+      panDrag.lastClientY = e.clientY;
+      const stepH = STEP_HEIGHT_PX * zoomRef.current;
+      const curStep = timeToStep(currentMsRef.current, timingRef.current);
+      const nextStep = Math.max(0, curStep - dy / Math.max(8, stepH));
+      scrubToMsDirect(stepToTime(nextStep, timingRef.current));
+      return;
+    }
+
     const evDrag = dragEventRef.current;
     if (evDrag && e.pointerId === evDrag.pointerId) {
       if (!evDrag.moved && Math.abs(e.clientY - evDrag.startClientY) >= 4) {
@@ -1679,6 +1751,13 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       }
     }
 
+    const panDrag = panDragRef.current;
+    if (panDrag && (!e || e.pointerId === panDrag.pointerId)) {
+      panDragRef.current = null;
+      setCurrentMs(currentMsRef.current);
+      setCanvasCursor(tool === 'pan' || tool === 'move' ? 'grab' : 'crosshair');
+    }
+
     const evDrag = dragEventRef.current;
     if (evDrag && (!e || e.pointerId === evDrag.pointerId)) {
       if (!evDrag.moved) {
@@ -1760,29 +1839,51 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!ctx) return;
 
-    const render = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const lowWaveStep =
+      settings.performanceMode === 'low' ||
+      (settings.performanceMode !== 'high' && isMobileOrCoarseDevice())
+        ? 4
+        : 3;
+
+    const syncCanvasMetrics = () => {
+      const dpr = getOptimalCanvasDpr(settings.performanceMode);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
+      if (w > 0 && h > 0) {
+        const tw = Math.round(w * dpr);
+        const th = Math.round(h * dpr);
+        if (canvas.width !== tw || canvas.height !== th) {
+          canvas.width = tw;
+          canvas.height = th;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        canvasMetricsRef.current = { w, h, dpr };
+      }
+    };
+
+    syncCanvasMetrics();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncCanvasMetrics);
+      ro.observe(canvas);
+    }
+
+    const render = () => {
+      const { w, h } = canvasMetricsRef.current;
       if (w === 0 || h === 0) {
         rafRef.current = requestAnimationFrame(render);
         return;
       }
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Update playhead if playing
+      // Update playhead if playing (without calling setCurrentMs 60x/sec)
       const engine = engineRef.current;
       if (engine?.getIsPlaying()) {
         const ms = engine.getSongTimeMs();
         currentMsRef.current = ms;
-        setCurrentMs(ms);
+        syncScrubUi(ms);
 
         const curStep = Math.floor(timeToStep(ms, timingRef.current));
         const curBeat = Math.floor(curStep / 4);
@@ -1795,7 +1896,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         if (curStep > lastStepHitRef.current) {
           lastStepHitRef.current = curStep;
           const secIdx = findSectionIndexForStep(curStep);
-          setActiveSectionIdx(secIdx);
+          if (secIdx !== activeSectionIdxRef.current) {
+            activeSectionIdxRef.current = secIdx;
+            setActiveSectionIdx(secIdx);
+          }
           if (settings.hitsounds) {
             const sec = chartRef.current.notes[secIdx];
             if (sec) {
@@ -1809,6 +1913,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
         if (ms >= durationMs) {
           engine.pause();
+          setCurrentMs(ms);
           setIsPlaying(false);
         }
       } else if (dragMoveRef.current?.moved) {
@@ -1827,7 +1932,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           const nextMs = Math.max(0, Math.min(durationMs, stepToTime(nextStep, timingRef.current)));
           if (Math.abs(nextMs - currentMsRef.current) > 0.5) {
             currentMsRef.current = nextMs;
-            setCurrentMs(nextMs);
+            syncScrubUi(nextMs);
             engineRef.current?.seek(nextMs);
             applyDragMove(
               dragMoveRef.current.lastClientX,
@@ -1877,9 +1982,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         ctx.save();
         const centerLeft = gridStartX + gridW * 0.5;
         const maxHalfW = gridW * 0.44;
+        const barH = lowWaveStep > 3 ? 3 : 2;
         const drawWave = (wf: WaveformPeaks, fill: string) => {
           ctx.fillStyle = fill;
-          for (let y = 0; y < h; y += 3) {
+          for (let y = 0; y < h; y += lowWaveStep) {
             const s = curStep + (y - playheadY) / stepH;
             if (s < 0) continue;
             const tMs = stepToTime(s, timingRef.current);
@@ -1888,7 +1994,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             const amp = wf.peaks[bucket];
             const barW = amp * maxHalfW;
             if (barW > 1) {
-              ctx.fillRect(centerLeft - barW, y, barW * 2, 2);
+              ctx.fillRect(centerLeft - barW, y, barW * 2, barH);
             }
           }
         };
@@ -1903,6 +2009,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
       // Section headers & horizontal step/beat lines
       const c = chartRef.current;
+      const curActiveSecIdx = activeSectionIdxRef.current;
       let secStartStep = 0;
       for (let sIdx = 0; sIdx < c.notes.length; sIdx++) {
         const sec = c.notes[sIdx];
@@ -1920,7 +2027,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           ctx.stroke();
 
           // Ruler label
-          ctx.fillStyle = sIdx === activeSectionIdx ? '#ff4655' : '#939aab';
+          ctx.fillStyle = sIdx === curActiveSecIdx ? '#ff4655' : '#939aab';
           ctx.font = '600 10px "JetBrains Mono", monospace';
           ctx.textAlign = 'right';
           ctx.fillText(`S${sIdx + 1}`, gridStartX - 8, secTopY + 13);
@@ -2052,10 +2159,6 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           }
 
           ctx.save();
-          if (isDraggingThis) {
-            ctx.shadowColor = 'rgba(255, 255, 255, 0.55)';
-            ctx.shadowBlur = 12;
-          }
           ctx.fillStyle = color;
           ctx.strokeStyle = isDraggingThis
             ? '#ffffff'
@@ -2071,7 +2174,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
                       ? '#ffffff'
                       : '#f8fafc';
           ctx.lineWidth =
-            isDraggingThis || isSelected ? 2.5 : isHurt || isHovered || isGfSingNote || noteType ? 2 : 1.5;
+            isDraggingThis ? 3 : isSelected ? 2.5 : isHurt || isHovered || isGfSingNote || noteType ? 2 : 1.5;
           ctx.beginPath();
           ctx.roundRect(
             lx + notePad,
@@ -2160,7 +2263,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       ctx.lineTo(w, 28);
       ctx.stroke();
 
-      const activeSec = c.notes[activeSectionIdx];
+      const activeSec = c.notes[curActiveSecIdx];
       const leftLabel = activeSec?.gfSection
         ? activeSec.mustHitSection
           ? 'GF / PLAYER (0–3)'
@@ -2181,13 +2284,16 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     };
 
     rafRef.current = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      ro?.disconnect();
+    };
   }, [
-    activeSectionIdx,
     durationMs,
     settings.hitsounds,
     settings.metronome,
     settings.showWaveform,
+    settings.performanceMode,
     waveformSource,
     instWaveform,
     voicesWaveform,
@@ -3168,7 +3274,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-64px)] max-h-[calc(100dvh-64px)] bg-[#0d0e12]">
+    <div className="flex flex-col h-[calc(100dvh-48px)] sm:h-[calc(100dvh-64px)] bg-[#0d0e12]">
       {/* Top Toolbar */}
       <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#272b36] bg-[#15171e] shrink-0 overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
@@ -3220,7 +3326,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0d0e12] border border-[#272b36] shrink-0">
           <button
             onClick={() => setTool('draw')}
-            className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+            className={`min-h-[36px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               tool === 'draw' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
             }`}
           >
@@ -3228,9 +3334,19 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             <span className="hidden sm:inline">Draw</span>
           </button>
           <button
+            onClick={() => setTool('pan')}
+            title="Touch/drag anywhere on canvas to scroll timeline"
+            className={`min-h-[36px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+              tool === 'pan' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Scroll</span>
+          </button>
+          <button
             onClick={() => setTool('move')}
             title="Drag any note anywhere across lanes & time (toggle Free Move or hold Alt to bypass snap)"
-            className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+            className={`min-h-[36px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               tool === 'move' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
             }`}
           >
@@ -3239,7 +3355,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           </button>
           <button
             onClick={() => setTool('sustain')}
-            className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+            className={`min-h-[36px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               tool === 'sustain' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
             }`}
           >
@@ -3248,7 +3364,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           </button>
           <button
             onClick={() => setTool('erase')}
-            className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+            className={`min-h-[36px] px-2.5 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               tool === 'erase' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
             }`}
           >
@@ -3258,7 +3374,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           <button
             onClick={() => setTool('select')}
             title="Drag a box to select multiple notes (Ctrl+C / Ctrl+V to copy/paste)"
-            className={`min-h-[32px] px-2 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
+            className={`min-h-[36px] px-2 rounded-md text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               tool === 'select' ? 'bg-[#1c1f29] text-[#f2f4f8]' : 'text-[#939aab]'
             }`}
           >
@@ -3648,7 +3764,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           <div className="px-3 sm:px-4 py-1.5 border-b border-[#272b36] bg-[#111319] flex items-center justify-between gap-2 sm:gap-4 text-xs text-[#939aab]">
             <div className="flex items-center gap-2 min-w-0">
               <div className="truncate font-mono tabular-nums">
-                {formatTimeMs(currentMs)} / {formatTimeMs(durationMs)} · {bpm} BPM · {noteCounts.total}{' '}
+                <span ref={timeReadoutRef}>{formatTimeMs(currentMs)}</span> / {formatTimeMs(durationMs)} · {bpm} BPM · {noteCounts.total}{' '}
                 notes{noteCounts.hurt > 0 ? ` (${noteCounts.hurt} hurt)` : ''}
               </div>
               {selectedNoteInfo && (
@@ -3727,35 +3843,35 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
               className="block w-full h-full touch-canvas"
             />
             {(selectedCount > 0 || hasClipboard) && (
-              <div className="absolute top-9 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#15171e]/95 border border-[#272b36] shadow-lg text-[11px] backdrop-blur-sm">
+              <div className="absolute top-9 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#15171e] border border-[#272b36] shadow-lg text-[11px]">
                 {selectedCount > 0 && (
                   <>
                     <span className="font-mono text-[#f2f4f8] pr-1">{selectedCount} sel</span>
                     <button
                       type="button"
                       onClick={copySelectedNotes}
-                      className="px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] text-[#f2f4f8]"
+                      className="min-h-[32px] px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] text-[#f2f4f8]"
                     >
                       Copy
                     </button>
                     <button
                       type="button"
                       onClick={swapMultiSelectedSides}
-                      className="px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] text-[#f2f4f8]"
+                      className="min-h-[32px] px-2 py-0.5 rounded bg-[#1c1f29] hover:bg-[#272b36] text-[#f2f4f8]"
                     >
                       Swap
                     </button>
                     <button
                       type="button"
                       onClick={() => applyNoteTypeToSelection(HURT_NOTE_TYPE)}
-                      className="px-2 py-0.5 rounded bg-[#ff2a3c]/20 hover:bg-[#ff2a3c]/30 text-[#ff6b78]"
+                      className="min-h-[32px] px-2 py-0.5 rounded bg-[#ff2a3c]/20 hover:bg-[#ff2a3c]/30 text-[#ff6b78]"
                     >
                       Hurt
                     </button>
                     <button
                       type="button"
                       onClick={deleteMultiSelectedNotes}
-                      className="px-2 py-0.5 rounded bg-[#f43f5e]/20 hover:bg-[#f43f5e]/30 text-[#fda4af]"
+                      className="min-h-[32px] px-2 py-0.5 rounded bg-[#f43f5e]/20 hover:bg-[#f43f5e]/30 text-[#fda4af]"
                     >
                       Del
                     </button>
@@ -3765,7 +3881,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
                   <button
                     type="button"
                     onClick={pasteNotesAtPlayhead}
-                    className="px-2 py-0.5 rounded bg-[#ff4655] hover:bg-[#ff5b69] text-white inline-flex items-center gap-1"
+                    className="min-h-[32px] px-2 py-0.5 rounded bg-[#ff4655] hover:bg-[#ff5b69] text-white inline-flex items-center gap-1"
                   >
                     <ClipboardPaste className="w-3 h-3" />
                     Paste
@@ -3781,6 +3897,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
                 playerChar={playerChar}
                 opponentChar={opponentChar}
                 gfChar={gfChar}
+                performanceMode={settings.performanceMode}
                 onClose={() => setShowCharPreview(false)}
               />
             )}
@@ -3789,11 +3906,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           {/* Scrub bar + Mobile Record Tap Pads */}
           <div className="px-4 py-2.5 border-t border-[#272b36] bg-[#15171e] space-y-2 shrink-0 pb-safe">
             <input
+              ref={seekInputRef}
               type="range"
               min={0}
               max={durationMs}
               step={50}
-              value={Math.min(durationMs, currentMs)}
+              defaultValue={0}
               onChange={(e) => seekToMs(Number(e.target.value))}
               aria-label="Seek timeline"
               className="w-full accent-[#ff4655] h-2 cursor-pointer"
@@ -3827,7 +3945,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
       {/* Mobile Slide-Up Controls Drawer */}
       {drawerOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end">
+        <div className="lg:hidden fixed inset-0 z-50 bg-black/70 flex items-end">
           <div className="w-full max-h-[82dvh] rounded-t-3xl bg-[#15171e] border-t border-[#272b36] flex flex-col">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#272b36]">
               <h2 className="font-display text-base font-semibold">Chart Properties</h2>

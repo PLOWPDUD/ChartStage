@@ -6,6 +6,7 @@ import {
   DEFAULT_HOLD_TIMEOUT_MS,
   FnfSongData,
   NoteLane,
+  PerformanceMode,
   TimingPoint,
 } from '../types/fnf';
 import {
@@ -21,6 +22,7 @@ import {
   LoadedCharacterAssets,
   loadCharacterAssets,
 } from '../lib/spriteRenderer';
+import { getOptimalCanvasDpr } from '../lib/perf';
 
 interface EditorCharPreviewProps {
   chart: FnfSongData;
@@ -29,6 +31,7 @@ interface EditorCharPreviewProps {
   playerChar?: CharacterRecord;
   opponentChar?: CharacterRecord;
   gfChar?: CharacterRecord;
+  performanceMode?: PerformanceMode;
   onClose: () => void;
 }
 
@@ -46,9 +49,11 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
   playerChar,
   opponentChar,
   gfChar,
+  performanceMode,
   onClose,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasSizeRef = useRef({ w: 288, h: 160, dpr: getOptimalCanvasDpr(performanceMode) });
   const assetsRef = useRef<{
     player: LoadedCharacterAssets | null;
     opponent: LoadedCharacterAssets | null;
@@ -85,21 +90,41 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!ctx) return;
 
-    let raf = 0;
-    const render = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let cachedGrad: CanvasGradient | null = null;
+    let cachedW = 0;
+    let cachedH = 0;
+
+    const syncSize = () => {
+      const dpr = getOptimalCanvasDpr(performanceMode);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (w > 0 && h > 0) {
-        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-          canvas.width = Math.round(w * dpr);
-          canvas.height = Math.round(h * dpr);
+        const targetW = Math.round(w * dpr);
+        const targetH = Math.round(h * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        canvasSizeRef.current = { w, h, dpr };
+        cachedGrad = null;
+      }
+    };
 
+    syncSize();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncSize);
+      ro.observe(canvas);
+    }
+
+    let raf = 0;
+    const render = () => {
+      const { w, h } = canvasSizeRef.current;
+      if (w > 0 && h > 0) {
         const ms = currentMsRef.current;
         const curTiming = timingRef.current;
         const curChart = chartRef.current;
@@ -114,10 +139,15 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
         const idleElapsed = Math.max(0, (ms - beatStartMs) / 1000);
 
         // Background
-        const grad = ctx.createRadialGradient(w / 2, h * 0.45, 10, w / 2, h * 0.5, w * 0.7);
-        grad.addColorStop(0, '#1e2230');
-        grad.addColorStop(1, '#0b0c10');
-        ctx.fillStyle = grad;
+        if (!cachedGrad || cachedW !== w || cachedH !== h) {
+          const grad = ctx.createRadialGradient(w / 2, h * 0.45, 10, w / 2, h * 0.5, w * 0.7);
+          grad.addColorStop(0, '#1e2230');
+          grad.addColorStop(1, '#0b0c10');
+          cachedGrad = grad;
+          cachedW = w;
+          cachedH = h;
+        }
+        ctx.fillStyle = cachedGrad;
         ctx.fillRect(0, 0, w, h);
 
         ctx.strokeStyle = 'rgba(255,255,255,0.08)';
@@ -252,23 +282,26 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
     };
 
     raf = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(raf);
-  }, [currentMsRef, playerChar, opponentChar, gfChar]);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro?.disconnect();
+    };
+  }, [currentMsRef, playerChar, opponentChar, gfChar, performanceMode]);
 
   return (
-    <div className="absolute bottom-3 right-3 z-20 w-64 sm:w-72 rounded-xl overflow-hidden border border-[#272b36] bg-[#0b0c10]/95 shadow-2xl backdrop-blur-sm">
+    <div className="absolute bottom-3 right-3 z-20 w-56 sm:w-72 max-w-[calc(100%-24px)] rounded-xl overflow-hidden border border-[#272b36] bg-[#0b0c10]/96 shadow-2xl">
       <div className="flex items-center justify-between px-2.5 py-1.5 bg-[#15171e] border-b border-[#272b36]">
         <span className="text-[11px] font-semibold text-[#f2f4f8]">Character Preview</span>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close character preview"
-          className="text-[#939aab] hover:text-white p-0.5"
+          className="min-h-[32px] min-w-[32px] flex items-center justify-center text-[#939aab] hover:text-white rounded-md"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
-      <canvas ref={canvasRef} className="block w-full h-36 sm:h-40" />
+      <canvas ref={canvasRef} className="block w-full h-32 sm:h-40" />
     </div>
   );
 };

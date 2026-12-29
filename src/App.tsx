@@ -335,7 +335,7 @@ export default function App() {
       : activeMod?.stages.find((st) => st.id === activeSong?.stageId) || activeMod?.stages[0];
 
   return (
-    <div className="min-h-screen bg-[#0d0e12] text-[#f2f4f8] flex flex-col">
+    <div className="min-h-screen bg-[#0d0e12] text-[#f2f4f8] flex flex-col overflow-x-hidden">
       {/* Hidden Global Import Inputs */}
       <input
         ref={zipInputRef}
@@ -383,6 +383,7 @@ export default function App() {
           modVideos={activeMod?.videos}
           modScripts={activeMod?.scripts}
           modDialogues={activeMod?.dialogues}
+          modDialogueCharacters={activeMod?.dialogueCharacters}
           stage={activeStage}
           noteSkinAssetId={activeMod?.noteSkinAssetId}
           noteSkinXmlAssetId={activeMod?.noteSkinXmlAssetId}
@@ -397,11 +398,11 @@ export default function App() {
 
       {/* Standard Studio Top Bar (3-zone contract) */}
       {view !== 'play' && (
-        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#0d0e12]/90 backdrop-blur-md border-b border-[#272b36] shrink-0">
-          <div className="h-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
+        <header className="sticky top-0 z-30 h-12 sm:h-16 pt-safe bg-[#0d0e12]/95 border-b border-[#272b36] shrink-0">
+          <div className="h-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-8">
             <button
               onClick={() => setView('library')}
-              className="font-display text-lg font-bold tracking-tight text-[#f2f4f8] whitespace-nowrap shrink-0"
+              className="font-display text-base sm:text-lg font-bold tracking-tight text-[#f2f4f8] whitespace-nowrap shrink-0"
             >
               ChartStage
             </button>
@@ -444,7 +445,7 @@ export default function App() {
             <div className="flex items-center shrink-0">
               <button
                 onClick={handleCreateMod}
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5b69] text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 <span>New Mod</span>
@@ -769,21 +770,21 @@ export default function App() {
 
       {/* Mobile Bottom Navigation Bar (stays well within 15% sticky height cap) */}
       {view !== 'play' && view !== 'editor' && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#0d0e12]/95 backdrop-blur-md border-t border-[#272b36] grid grid-cols-4 items-center pb-safe">
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-12 bg-[#0d0e12]/95 border-t border-[#272b36] grid grid-cols-4 items-center pb-safe">
           <button
             onClick={() => setView('library')}
             className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
               view === 'library' || view === 'mod' ? 'text-[#ff4655]' : 'text-[#939aab]'
             }`}
           >
-            <FolderOpen className="w-5 h-5" />
+            <FolderOpen className="w-4 h-4" />
             <span>Mods</span>
           </button>
           <button
             onClick={handleOpenChartEditorShortcut}
             className="h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-[#939aab]"
           >
-            <SlidersHorizontal className="w-5 h-5" />
+            <SlidersHorizontal className="w-4 h-4" />
             <span>Chart</span>
           </button>
           <button
@@ -792,7 +793,7 @@ export default function App() {
               view === 'mod' && modTab === 'characters' ? 'text-[#ff4655]' : 'text-[#939aab]'
             }`}
           >
-            <Users className="w-5 h-5" />
+            <Users className="w-4 h-4" />
             <span>Chars</span>
           </button>
           <button
@@ -801,7 +802,7 @@ export default function App() {
               view === 'settings' ? 'text-[#ff4655]' : 'text-[#939aab]'
             }`}
           >
-            <Settings className="w-5 h-5" />
+            <Settings className="w-4 h-4" />
             <span>Settings</span>
           </button>
         </nav>
@@ -811,7 +812,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-16 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl border text-xs font-medium shadow-lg backdrop-blur-md whitespace-nowrap ${
+          className={`fixed bottom-14 md:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100%-32px)] truncate px-4 py-2.5 rounded-xl border text-xs font-medium shadow-lg whitespace-nowrap ${
             toast.tone === 'error'
               ? 'bg-[#2a1216]/95 border-[#f43f5e]/60 text-[#fecdd3]'
               : 'bg-[#15171e]/95 border-[#272b36] text-[#f2f4f8]'

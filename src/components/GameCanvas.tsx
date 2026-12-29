@@ -5,6 +5,7 @@ import {
   CharacterRecord,
   ChartNote,
   DEFAULT_HOLD_TIMEOUT_MS,
+  DialogueCharacterRecord,
   DialogueConfig,
   DialogueLine,
   FnfEvent,
@@ -34,11 +35,16 @@ import {
 import { slugifySimple } from '../lib/scriptParser';
 import { RhythmAudioEngine } from '../lib/audioEngine';
 import {
-  drawArrowShape,
   drawCharacter,
   LoadedCharacterAssets,
   loadCharacterAssets,
 } from '../lib/spriteRenderer';
+import {
+  downscaleImageIfNeeded,
+  drawCachedArrow,
+  getMaxStageTextureDim,
+  getOptimalCanvasDpr,
+} from '../lib/perf';
 import { getAsset, getAssetObjectUrl, savePersonalBest } from '../lib/storage';
 import {
   drawSparrowIconFrame,
@@ -59,6 +65,8 @@ import {
   PsychLuaRuntime,
 } from '../lib/luaEngine';
 import { computeStageBgRect } from '../lib/stageTemplate';
+import { playDialogueBlip } from '../lib/dialogueHelper';
+import { DialogueStageView } from './DialogueStageView';
 
 interface GameCanvasProps {
   modId?: string;
@@ -72,6 +80,7 @@ interface GameCanvasProps {
   modVideos?: ModVideoRecord[];
   modScripts?: ScriptRecord[];
   modDialogues?: DialogueConfig[];
+  modDialogueCharacters?: DialogueCharacterRecord[];
   stage?: StageRecord;
   noteSkinAssetId?: string;
   noteSkinXmlAssetId?: string;
@@ -216,6 +225,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   modVideos,
   modScripts,
   modDialogues,
+  modDialogueCharacters,
   stage,
   noteSkinAssetId,
   noteSkinXmlAssetId,
@@ -227,6 +237,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onEditChart,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const safeBottomProbeRef = useRef<HTMLDivElement | null>(null);
+  const canvasMetricsRef = useRef({
+    w: typeof window !== 'undefined' ? window.innerWidth : 800,
+    h: typeof window !== 'undefined' ? window.innerHeight : 600,
+    dpr: getOptimalCanvasDpr(settings.performanceMode),
+    safeBottom: 0,
+  });
   const engineRef = useRef<RhythmAudioEngine | null>(null);
   const luaRuntimeRef = useRef<PsychLuaRuntime | null>(null);
   const loadedLuaScriptsRef = useRef<LoadedLuaScriptInput[]>([]);
@@ -258,51 +275,83 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     typing: boolean;
     boxType: 'normal' | 'pixel';
   } | null>(null);
+  const activeDialogueRef = useRef(activeDialogue);
+  activeDialogueRef.current = activeDialogue;
+  const lastDialogueBlipRef = useRef(0);
 
   useEffect(() => {
     if (!activeDialogue) return;
     const currentLine = activeDialogue.config.lines[activeDialogue.lineIndex];
-    if (!currentLine) return;
-    if (!activeDialogue.typing) return;
+    if (!currentLine || !activeDialogue.typing) return;
 
-    let charIdx = activeDialogue.displayedText.length;
-    if (charIdx >= currentLine.text.length) {
+    const fullText = currentLine.text || '';
+    const charIdx = activeDialogue.displayedText.length;
+    if (charIdx >= fullText.length) {
       setActiveDialogue((prev) => (prev ? { ...prev, typing: false } : null));
       return;
     }
 
-    const timer = setTimeout(() => {
+    const speedSec =
+      typeof currentLine.speed === 'number' && Number.isFinite(currentLine.speed)
+        ? Math.max(0, currentLine.speed)
+        : 0.05;
+
+    if (speedSec === 0) {
+      setActiveDialogue((prev) => (prev ? { ...prev, displayedText: fullText, typing: false } : null));
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const nextChar = fullText[charIdx];
+      if (nextChar && !/\s/.test(nextChar)) {
+        const now = performance.now();
+        if (now - lastDialogueBlipRef.current >= 36) {
+          lastDialogueBlipRef.current = now;
+          playDialogueBlip({
+            sound: currentLine.sound,
+            boxType: activeDialogue.boxType,
+            boxState: currentLine.boxState,
+            portrait: currentLine.portrait,
+          });
+        }
+      }
       setActiveDialogue((prev) => {
         if (!prev) return null;
-        const nextText = currentLine.text.slice(0, charIdx + 1);
-        const isDone = nextText.length >= currentLine.text.length;
+        const nextText = fullText.slice(0, charIdx + 1);
         return {
           ...prev,
           displayedText: nextText,
-          typing: !isDone,
+          typing: nextText.length < fullText.length,
         };
       });
-    }, 25);
+    }, Math.max(8, Math.round(speedSec * 1000)));
 
-    return () => clearTimeout(timer);
+    return () => window.clearTimeout(timer);
   }, [activeDialogue]);
 
   const advanceDialogue = () => {
-    if (!activeDialogue) return;
-    const currentLine = activeDialogue.config.lines[activeDialogue.lineIndex];
-    if (activeDialogue.typing) {
+    const dlg = activeDialogueRef.current;
+    if (!dlg) return;
+    const currentLine = dlg.config.lines[dlg.lineIndex];
+    if (dlg.typing && currentLine) {
       setActiveDialogue({
-        ...activeDialogue,
+        ...dlg,
         displayedText: currentLine.text,
         typing: false,
       });
       return;
     }
 
-    const nextIdx = activeDialogue.lineIndex + 1;
-    if (nextIdx < activeDialogue.config.lines.length) {
+    playDialogueBlip({
+      sound: currentLine?.sound,
+      boxType: dlg.boxType,
+      isAdvance: true,
+    });
+
+    const nextIdx = dlg.lineIndex + 1;
+    if (nextIdx < dlg.config.lines.length) {
       setActiveDialogue({
-        ...activeDialogue,
+        ...dlg,
         lineIndex: nextIdx,
         displayedText: '',
         typing: true,
@@ -326,10 +375,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     baseOpponent: LoadedCharacterAssets | null;
     baseGf: LoadedCharacterAssets | null;
     byName: Map<string, LoadedCharacterAssets>;
-    stageImg: HTMLImageElement | null;
-    baseStageImg: HTMLImageElement | null;
+    stageImg: HTMLImageElement | HTMLCanvasElement | null;
+    baseStageImg: HTMLImageElement | HTMLCanvasElement | null;
+    rawStageImg: HTMLImageElement | null;
+    rawBaseStageImg: HTMLImageElement | null;
     baseStage: StageRecord | undefined;
-    stagesByName: Map<string, { stage: StageRecord; img: HTMLImageElement | null }>;
+    stagesByName: Map<
+      string,
+      { stage: StageRecord; img: HTMLImageElement | HTMLCanvasElement | null; rawImg: HTMLImageElement | null }
+    >;
     imagesByKey: Map<string, HTMLImageElement>;
     luaImageMap: Map<string, LuaImageLookupEntry>;
     videosByKey: Map<string, { url: string; fileName: string; name: string; path: string }>;
@@ -346,6 +400,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     byName: new Map(),
     stageImg: null,
     baseStageImg: null,
+    rawStageImg: null,
+    rawBaseStageImg: null,
     baseStage: undefined,
     stagesByName: new Map(),
     imagesByKey: new Map(),
@@ -472,6 +528,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     lastTickStep: -1,
     lastStep: -1,
     lastSection: -1,
+    noteScanStart: 0,
     camZooming: true,
     camZoomingMult: 1,
     luaStrums: createInitialLuaStrums(settings.downscroll, settings.middlescroll),
@@ -1045,6 +1102,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
         if (found) {
           assetsRef.current.stageImg = found.img;
+          assetsRef.current.rawStageImg = found.rawImg;
           sim.activeStage = found.stage;
           applyStageCameraDefaults(found.stage);
 
@@ -1966,14 +2024,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const resetAndStart = (initialMs = startTimeMs) => {
     const flat = flattenChartNotes(song.chart).filter((n) => n.timeMs >= Math.max(0, initialMs - 200));
     const sim = simRef.current;
-    sim.notes = flat.map((n) => ({
-      ...n,
-      hit: false,
-      missed: false,
-      holding: false,
-      holdProgressMs: 0,
-      holdReleasedEarly: false,
-    }));
+    sim.notes = flat
+      .map((n) => ({
+        ...n,
+        hit: false,
+        missed: false,
+        holding: false,
+        holdProgressMs: 0,
+        holdReleasedEarly: false,
+      }))
+      .sort((a, b) => a.timeMs - b.timeMs);
+    sim.noteScanStart = 0;
     sim.events = (song.chart.events || [])
       .filter((ev) => ev.timeMs >= Math.max(0, initialMs - 100))
       .map((ev) => ({ ...ev, fired: false }));
@@ -1981,6 +2042,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     assetsRef.current.opponent = assetsRef.current.baseOpponent;
     assetsRef.current.gf = assetsRef.current.baseGf;
     assetsRef.current.stageImg = assetsRef.current.baseStageImg;
+    assetsRef.current.rawStageImg = assetsRef.current.rawBaseStageImg;
     sim.activeStage = assetsRef.current.baseStage;
     sim.splashes = [];
     sim.score = 0;
@@ -2194,10 +2256,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         );
       }
 
-      // Preload stages referenced by Change Stage events
-      const stagesByName = new Map<string, { stage: StageRecord; img: HTMLImageElement | null }>();
+      // Preload stages referenced by Change Stage events (downscale large textures for mobile FPS)
+      const maxStageDim = getMaxStageTextureDim(settings.performanceMode);
+      const scaledMainStageImg = downscaleImageIfNeeded(stageImg, maxStageDim);
+      const stagesByName = new Map<
+        string,
+        { stage: StageRecord; img: HTMLImageElement | HTMLCanvasElement | null; rawImg: HTMLImageElement | null }
+      >();
       if (stage) {
-        stagesByName.set(stage.name.toLowerCase(), { stage, img: stageImg });
+        stagesByName.set(stage.name.toLowerCase(), {
+          stage,
+          img: scaledMainStageImg,
+          rawImg: stageImg,
+        });
       }
       const hasStageSwapEvent = (song.chart.events || []).some((ev) =>
         /change\s*stage/i.test(ev.name)
@@ -2217,7 +2288,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 el.src = url;
               });
             }
-            stagesByName.set(key, { stage: st, img });
+            stagesByName.set(key, {
+              stage: st,
+              img: downscaleImageIfNeeded(img, maxStageDim),
+              rawImg: img,
+            });
           })
         );
       }
@@ -2286,7 +2361,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         registerStageImgInLuaMap(stage, stageImg);
       }
       for (const [, entry] of stagesByName.entries()) {
-        registerStageImgInLuaMap(entry.stage, entry.img);
+        registerStageImgInLuaMap(entry.stage, entry.rawImg);
       }
 
       // Preload mod videos/ cutscene assets (MP4, WebM, MOV)
@@ -2400,8 +2475,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         baseOpponent: oAssets,
         baseGf: gAssets,
         byName,
-        stageImg,
-        baseStageImg: stageImg,
+        stageImg: scaledMainStageImg,
+        baseStageImg: scaledMainStageImg,
+        rawStageImg: stageImg,
+        rawBaseStageImg: stageImg,
         baseStage: stage,
         stagesByName,
         imagesByKey,
@@ -2855,7 +2932,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         simRef.current.keysJustPressed.add(luaKey);
       }
       if (e.repeat) return;
-      if (activeDialogue) {
+      if (activeDialogueRef.current) {
         if (e.code === 'Enter' || e.code === 'Space') {
           e.preventDefault();
           advanceDialogue();
@@ -2915,7 +2992,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.botplay, settings.ghostTapping, settings.hitsounds, settings.audioOffsetMs]);
 
-  // Pointer multi-touch handling directly on canvas
+  // Pointer multi-touch handling directly on canvas (supports sliding between lanes)
+  const resolveTouchLane = (px: number, py: number, width: number, height: number): NoteLane | null => {
+    for (const pad of simRef.current.touchPadRects) {
+      if (px >= pad.x && px <= pad.x + pad.w && py >= pad.y && py <= pad.y + pad.h) {
+        return pad.lane;
+      }
+    }
+    if (showTouchPads && py > height * 0.45) {
+      return Math.max(0, Math.min(3, Math.floor((px / Math.max(1, width)) * 4))) as NoteLane;
+    }
+    return null;
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     engineRef.current?.ensureContext();
     const canvas = canvasRef.current;
@@ -2924,24 +3013,29 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
 
-    // Check touch pad hitboxes
-    for (const pad of simRef.current.touchPadRects) {
-      if (px >= pad.x && px <= pad.x + pad.w && py >= pad.y && py <= pad.y + pad.h) {
-        e.preventDefault();
-        canvas.setPointerCapture?.(e.pointerId);
-        simRef.current.activePointers.set(e.pointerId, pad.lane);
-        handleLanePress(pad.lane);
-        return;
-      }
-    }
-
-    // Fallback: lower 45% of screen split evenly into 4 lanes on touch
-    if (showTouchPads && py > rect.height * 0.45) {
+    const lane = resolveTouchLane(px, py, rect.width, rect.height);
+    if (lane !== null) {
       e.preventDefault();
-      const lane = Math.max(0, Math.min(3, Math.floor((px / rect.width) * 4))) as NoteLane;
       canvas.setPointerCapture?.(e.pointerId);
       simRef.current.activePointers.set(e.pointerId, lane);
       handleLanePress(lane);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const prevLane = simRef.current.activePointers.get(e.pointerId);
+    if (prevLane === undefined) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const nextLane = resolveTouchLane(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+    if (nextLane !== null && nextLane !== prevLane) {
+      simRef.current.activePointers.set(e.pointerId, nextLane);
+      const stillHeldPrev = Array.from(simRef.current.activePointers.values()).includes(prevLane);
+      if (!stillHeldPrev) {
+        handleLaneRelease(prevLane);
+      }
+      handleLanePress(nextLane);
     }
   };
 
@@ -2962,30 +3056,44 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (loading) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!ctx) return;
 
     let lastFramePerf = performance.now();
     let lastCountdownLabel = '';
+    let cachedGradW = 0;
+    let cachedGradH = 0;
+    let cachedFallbackGrad: CanvasGradient | null = null;
 
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
+    const syncCanvasMetrics = () => {
+      const dpr = getOptimalCanvasDpr(settings.performanceMode);
+      const w = canvas.clientWidth || window.innerWidth;
+      const h = canvas.clientHeight || window.innerHeight;
+      const safeBottom = safeBottomProbeRef.current?.clientHeight || 0;
+      const targetW = Math.max(1, Math.round(w * dpr));
+      const targetH = Math.max(1, Math.round(h * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      canvasMetricsRef.current = { w, h, dpr, safeBottom };
+      cachedFallbackGrad = null;
     };
 
+    syncCanvasMetrics();
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(syncCanvasMetrics);
+      resizeObserver.observe(canvas);
+    }
+    window.addEventListener('resize', syncCanvasMetrics);
+
     const tick = (now: number) => {
-      resize();
       const dtSec = Math.min(0.05, Math.max(0, (now - lastFramePerf) / 1000));
       lastFramePerf = now;
 
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
+      const { w, h, dpr: canvasDpr, safeBottom } = canvasMetricsRef.current;
       const isPortrait = h > w * 1.05;
       const sim = simRef.current;
 
@@ -3173,9 +3281,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const activePlayerRec = assetsRef.current.player?.record || playerChar;
         const activeOppRec = assetsRef.current.opponent?.record || opponentChar;
 
+        // Advance scan cursor past completed/old notes so long charts stay O(visible)
+        while (sim.noteScanStart < sim.notes.length) {
+          const head = sim.notes[sim.noteScanStart];
+          if (!head.holding && (head.hit || head.missed) && head.timeMs + head.sustainMs < logicTime - 2000) {
+            sim.noteScanStart += 1;
+          } else {
+            break;
+          }
+        }
+
         // Process opponent auto-play, botplay, sustains, hurt notes, and missed notes
-        for (let noteIdx = 0; noteIdx < sim.notes.length; noteIdx++) {
+        for (let noteIdx = sim.noteScanStart; noteIdx < sim.notes.length; noteIdx++) {
           const note = sim.notes[noteIdx];
+          if (note.timeMs > logicTime + WIN_SHIT + 60) break;
           const isHurt = isHurtNoteType(note.noteType);
           if (note.side === 'opponent') {
             if (!note.hit && note.timeMs <= logicTime) {
@@ -3374,10 +3493,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.translate(-w / 2, -h / 2);
 
       const backLuaSprites = luaRt ? luaRt.getSpritesForLayer('camGame', false) : [];
+      const rawStageImg = assetsRef.current.rawStageImg;
       const luaDrawsStageBg = Boolean(
         stageImg &&
           backLuaSprites.some(
-            (s) => s.visible && s.alpha > 0.005 && (s.img === stageImg || s.tag.toLowerCase() === 'stagebg')
+            (s) =>
+              s.visible &&
+              s.alpha > 0.005 &&
+              (s.img === stageImg || (rawStageImg && s.img === rawStageImg) || s.tag.toLowerCase() === 'stagebg')
           )
       );
 
@@ -3390,12 +3513,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         );
         ctx.drawImage(stageImg, rect.drawX, rect.drawY, rect.drawW, rect.drawH);
       } else if (!stageImg && backLuaSprites.length === 0) {
-        // Minimal dark studio stage grid + floor plane
-        const grad = ctx.createRadialGradient(w / 2, h * 0.38, 20, w / 2, h * 0.45, Math.max(w, h) * 0.72);
-        grad.addColorStop(0, '#1e2230');
-        grad.addColorStop(0.55, '#12141c');
-        grad.addColorStop(1, '#090a0e');
-        ctx.fillStyle = grad;
+        // Minimal dark studio stage grid + floor plane (cache radial gradient across frames)
+        if (!cachedFallbackGrad || cachedGradW !== w || cachedGradH !== h) {
+          const grad = ctx.createRadialGradient(w / 2, h * 0.38, 20, w / 2, h * 0.45, Math.max(w, h) * 0.72);
+          grad.addColorStop(0, '#1e2230');
+          grad.addColorStop(0.55, '#12141c');
+          grad.addColorStop(1, '#090a0e');
+          cachedFallbackGrad = grad;
+          cachedGradW = w;
+          cachedGradH = h;
+        }
+        ctx.fillStyle = cachedFallbackGrad;
         ctx.fillRect(0, 0, w, h);
 
         const floorY = h * (isPortrait ? 0.46 : currentStage?.floorYRatio ?? 0.82);
@@ -3575,8 +3703,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               ? 116
               : 86
         : 0;
+      const touchBottomInset = Math.max(8, safeBottom);
       const strumY = downscroll
-        ? h - touchPadH - (isPortrait ? 78 : 98)
+        ? h - touchPadH - touchBottomInset - (isPortrait ? 70 : 88)
         : isPortrait
           ? 122
           : 112;
@@ -3676,7 +3805,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               laneSize * (receptorMode === 'confirm' ? 1.24 : scale * 1.04)
             );
           } else {
-            drawArrowShape(ctx, lane, 0, 0, laneSize * scale, fill, stroke, 2.5);
+            drawCachedArrow(ctx, lane, 0, 0, laneSize * scale, canvasDpr, fill, stroke, 2.5);
           }
           ctx.restore();
         }
@@ -3687,11 +3816,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
       drawReceptorRow('player', 1);
 
-      // Draw notes & sustain tails
+      // Draw notes & sustain tails (bounded to visible window)
       const logicTime = sim.songTimeMs - settings.audioOffsetMs;
       const dir = downscroll ? -1 : 1;
+      const visibleAheadMs = Math.max(2200, (h + laneSize * 3) / Math.max(0.05, scrollPxPerMs) + 300);
 
-      for (const note of sim.notes) {
+      for (let noteIdx = sim.noteScanStart; noteIdx < sim.notes.length; noteIdx++) {
+        const note = sim.notes[noteIdx];
+        if (note.timeMs - logicTime > visibleAheadMs) break;
         if (
           note.side === 'opponent' &&
           (isPortrait || settings.middlescroll || settings.opponentNotes === false)
@@ -3756,7 +3888,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           if (sp.angle !== 0) ctx.rotate((sp.angle * Math.PI) / 180);
           if (sp.sx !== 1 || sp.sy !== 1) ctx.scale(sp.sx, sp.sy);
           if (isHurt) {
-            drawArrowShape(ctx, note.lane, 0, 0, laneSize * 1.04, '#1a070b', '#ff2a3c', 3.4);
+            drawCachedArrow(ctx, note.lane, 0, 0, laneSize * 1.04, canvasDpr, '#1a070b', '#ff2a3c', 3.4);
             const xSize = laneSize * 0.16;
             ctx.strokeStyle = '#ff6b78';
             ctx.lineWidth = 2.6;
@@ -3777,7 +3909,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               laneSize * 1.06
             );
           } else {
-            drawArrowShape(ctx, note.lane, 0, 0, laneSize, color, '#f8fafc', 2.4);
+            drawCachedArrow(ctx, note.lane, 0, 0, laneSize, canvasDpr, color, '#f8fafc', 2.4);
           }
         }
 
@@ -3875,7 +4007,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // === HUD: Health Bar, Icons, Song Progress, Score/Accuracy + Lua camHUD Objects ===
-      const barY = downscroll ? (isPortrait ? 72 : 80) : h - touchPadH - (isPortrait ? 54 : 68);
+      const barY = downscroll
+        ? (isPortrait ? 72 : 80)
+        : h - touchPadH - touchBottomInset - (isPortrait ? 46 : 60);
       const barW = Math.min(580, w - 48);
       const barH = isPortrait ? 14 : 18;
       const barX = (w - barW) / 2;
@@ -4078,7 +4212,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const padGap = 8;
         const padMargin = 10;
         const padW = (w - padMargin * 2 - padGap * 3) / 4;
-        const padY = h - touchPadH - 8;
+        const padY = h - touchPadH - touchBottomInset;
 
         for (let lane = 0 as NoteLane; lane < 4; lane = (lane + 1) as NoteLane) {
           const px = padMargin + lane * (padW + padGap);
@@ -4095,12 +4229,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ctx.fill();
           ctx.stroke();
 
-          drawArrowShape(
+          drawCachedArrow(
             ctx,
             lane,
             px + padW / 2,
             padY + touchPadH / 2 - 6,
             Math.min(44, padW * 0.48),
+            canvasDpr,
             pressed ? color : 'rgba(255,255,255,0.16)',
             pressed ? '#ffffff' : color,
             2
@@ -4208,15 +4343,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
 
     rafRef.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', syncCanvasMetrics);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, showTouchPads, settings, song, playerChar, opponentChar, gfChar, stage, timing]);
 
   return (
     <div className="fixed inset-0 z-50 bg-[#0d0e12] text-[#f2f4f8] overflow-hidden select-none">
+      <div
+        ref={safeBottomProbeRef}
+        className="fixed bottom-0 left-0 w-0 h-[env(safe-area-inset-bottom)] pointer-events-none"
+        aria-hidden="true"
+      />
       <canvas
         ref={canvasRef}
         onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUpOrCancel}
         onPointerCancel={handlePointerUpOrCancel}
         onPointerLeave={handlePointerUpOrCancel}
@@ -4224,10 +4369,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       />
 
       {/* Minimal top-left back + top-right pause */}
-      <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none">
+      <div className="absolute top-3 left-3 right-3 pt-safe flex items-center justify-between pointer-events-none">
         <button
           onClick={onExit}
-          className="pointer-events-auto min-h-[44px] min-w-[44px] px-3 flex items-center gap-2 rounded-lg bg-[#15171e]/80 border border-[#272b36] text-sm font-medium text-[#f2f4f8] hover:bg-[#1c1f29] transition-colors backdrop-blur-sm whitespace-nowrap shrink-0"
+          className="pointer-events-auto min-h-[44px] min-w-[44px] px-3 flex items-center gap-2 rounded-lg bg-[#15171e]/92 border border-[#272b36] text-sm font-medium text-[#f2f4f8] hover:bg-[#1c1f29] transition-colors whitespace-nowrap shrink-0"
           aria-label="Exit song"
         >
           <ArrowLeft className="w-4 h-4" />
@@ -4238,7 +4383,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           {onEditChart && (
             <button
               onClick={onEditChart}
-              className="min-h-[44px] px-3 flex items-center gap-1.5 rounded-lg bg-[#15171e]/80 border border-[#272b36] text-sm font-medium text-[#f2f4f8] hover:bg-[#1c1f29] transition-colors backdrop-blur-sm whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-3 flex items-center gap-1.5 rounded-lg bg-[#15171e]/92 border border-[#272b36] text-sm font-medium text-[#f2f4f8] hover:bg-[#1c1f29] transition-colors whitespace-nowrap shrink-0"
             >
               <SlidersHorizontal className="w-4 h-4" />
               <span className="hidden sm:inline">Chart</span>
@@ -4246,7 +4391,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           )}
           <button
             onClick={togglePause}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-[#15171e]/80 border border-[#272b36] text-[#f2f4f8] hover:bg-[#1c1f29] transition-colors backdrop-blur-sm"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-[#15171e]/92 border border-[#272b36] text-[#f2f4f8] hover:bg-[#1c1f29] transition-colors"
             aria-label={paused ? 'Resume' : 'Pause'}
           >
             {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
@@ -4304,7 +4449,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 <button
                   type="button"
                   onClick={onExit}
-                  className="pointer-events-auto min-h-[44px] px-3 flex items-center gap-2 rounded-lg bg-[#15171e]/85 border border-[#272b36] text-sm font-medium text-[#f2f4f8] hover:bg-[#1c1f29] backdrop-blur-sm whitespace-nowrap"
+                  className="pointer-events-auto min-h-[44px] px-3 flex items-center gap-2 rounded-lg bg-[#15171e]/92 border border-[#272b36] text-sm font-medium text-[#f2f4f8] hover:bg-[#1c1f29] whitespace-nowrap"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span>Back</span>
@@ -4335,7 +4480,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                         prev ? { ...prev, autoplayBlocked: false } : prev
                       );
                     }}
-                    className="min-h-[44px] px-4 py-2 rounded-full bg-[#15171e]/90 border border-[#373c4b] text-xs font-medium text-[#f2f4f8] hover:bg-[#1c1f29] inline-flex items-center gap-2 backdrop-blur-sm shadow-xl"
+                    className="min-h-[44px] px-4 py-2 rounded-full bg-[#15171e]/95 border border-[#373c4b] text-xs font-medium text-[#f2f4f8] hover:bg-[#1c1f29] inline-flex items-center gap-2 shadow-xl"
                   >
                     <Volume2 className="w-4 h-4 text-[#ff4655]" />
                     Tap to Unmute Cutscene
@@ -4375,14 +4520,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       {/* Pause Overlay */}
       {paused && !result && (
-        <div className="absolute inset-0 bg-[#0d0e12]/75 backdrop-blur-sm flex items-center justify-center p-6">
-          <div className="w-full max-w-sm rounded-2xl bg-[#15171e] border border-[#272b36] p-6 space-y-5">
+        <div className="absolute inset-0 bg-[#0d0e12]/88 flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl bg-[#15171e] border border-[#272b36] p-5 sm:p-6 space-y-5">
             <div>
               <h2 className="font-display text-2xl font-bold tracking-tight">Paused</h2>
               <p className="text-sm text-[#939aab] mt-1">
                 {song.title} · {song.difficulty}
               </p>
-              <p className="text-[11px] text-[#687082] font-mono mt-1.5">
+              <p className="text-[11px] text-[#687082] font-mono mt-1.5 hidden sm:block">
                 Enter / Esc to resume · R to restart
               </p>
             </div>
@@ -4423,8 +4568,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       {/* Round Summary / Game Over Modal */}
       {result && (
-        <div className="absolute inset-0 bg-[#0d0e12]/80 backdrop-blur-sm flex items-center justify-center p-6">
-          <div className="w-full max-w-md rounded-2xl bg-[#15171e] border border-[#272b36] p-6 space-y-6">
+        <div className="absolute inset-0 bg-[#0d0e12]/90 flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl bg-[#15171e] border border-[#272b36] p-5 sm:p-6 space-y-5 sm:space-y-6">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-medium text-[#939aab]">
@@ -4510,61 +4655,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         </div>
       )}
 
-      {/* Story Mode Dialogue Box Overlay */}
+      {/* Story Mode Psych Engine Dialogue Box Overlay */}
       {activeDialogue && (
-        <div
-          className="absolute inset-0 z-50 flex items-end justify-center pb-12 px-6 bg-black/60 backdrop-blur-sm select-none cursor-pointer"
-          onClick={advanceDialogue}
-        >
-          <div
-            className={`w-full max-w-4xl p-6 rounded-2xl shadow-2xl transition-all relative ${
-              activeDialogue.boxType === 'pixel'
-                ? 'bg-[#151720] border-4 border-[#ff477e] font-mono rounded-none'
-                : 'bg-[#12141c]/95 border-2 border-[#373d4e] font-sans'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="absolute top-4 right-4 flex items-center gap-2">
-              <button
-                onClick={skipDialogue}
-                className="px-3 py-1 text-xs font-bold uppercase tracking-wider bg-[#222634] hover:bg-[#ff477e] text-[#f2f4f8] rounded-lg transition-colors"
-              >
-                Skip Dialogue (Esc)
-              </button>
-            </div>
-
-            <div className="flex items-start gap-6">
-              <div className="w-24 h-24 sm:w-32 sm:h-32 shrink-0 bg-[#1e2230] rounded-xl border-2 border-[#2f3548] flex items-center justify-center overflow-hidden shadow-inner relative">
-                <div className="text-center p-2">
-                  <div className="text-xs uppercase font-extrabold text-[#939aab]">
-                    {activeDialogue.config.lines[activeDialogue.lineIndex]?.portrait || 'Dad'}
-                  </div>
-                  <div className="text-[10px] text-[#ff477e] mt-1">
-                    {activeDialogue.config.lines[activeDialogue.lineIndex]?.expression || 'talk'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex-1 min-h-[100px] flex flex-col justify-between">
-                <div>
-                  <div className="text-sm font-bold text-[#ff477e] uppercase tracking-wide mb-1">
-                    {activeDialogue.config.lines[activeDialogue.lineIndex]?.portrait || 'Character'}
-                  </div>
-                  <p className="text-lg sm:text-xl text-[#f2f4f8] font-medium leading-relaxed">
-                    {activeDialogue.displayedText}
-                    {activeDialogue.typing && (
-                      <span className="inline-block w-2.5 h-5 bg-[#ff477e] ml-1 animate-pulse" />
-                    )}
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between mt-4 pt-3 border-t border-[#222634] text-xs text-[#939aab]">
-                  <span>Line {activeDialogue.lineIndex + 1} of {activeDialogue.config.lines.length}</span>
-                  <span className="text-[#ff477e] font-semibold">Press Enter / Space or Click to continue</span>
-                </div>
-              </div>
-            </div>
-          </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 select-none">
+          <DialogueStageView
+            portraitName={activeDialogue.config.lines[activeDialogue.lineIndex]?.portrait || 'dad'}
+            expression={activeDialogue.config.lines[activeDialogue.lineIndex]?.expression || 'talk'}
+            text={activeDialogue.displayedText}
+            boxState={activeDialogue.config.lines[activeDialogue.lineIndex]?.boxState || 'normal'}
+            boxType={activeDialogue.boxType}
+            isTalking={activeDialogue.typing}
+            customCharacters={modDialogueCharacters}
+            modImages={modImages}
+            transparentStage
+            onAdvance={advanceDialogue}
+            onSkip={skipDialogue}
+            footerLeft={`Line ${activeDialogue.lineIndex + 1} / ${activeDialogue.config.lines.length}`}
+            footerRight="Enter / Space / Click to continue"
+            className="w-full h-full max-w-none"
+          />
         </div>
       )}
     </div>

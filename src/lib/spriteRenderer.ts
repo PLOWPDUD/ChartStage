@@ -1,11 +1,32 @@
 import {
   AnimationName,
+  CharacterAnimationConfig,
   CharacterRecord,
   DEFAULT_HOLD_TIMEOUT_MS,
   SparrowFrame,
 } from '../types/fnf';
 import { getFramesForAnimation, parseSparrowXml } from './fnfParser';
 import { getAsset, getAssetObjectUrl } from './storage';
+
+const sparrowAnimFrameCache = new WeakMap<SparrowFrame[], Map<string, SparrowFrame[]>>();
+
+function getCachedFramesForAnimation(
+  sparrowFrames: SparrowFrame[],
+  animCfg?: CharacterAnimationConfig
+): SparrowFrame[] {
+  if (!animCfg || sparrowFrames.length === 0) return [];
+  let byKey = sparrowAnimFrameCache.get(sparrowFrames);
+  if (!byKey) {
+    byKey = new Map<string, SparrowFrame[]>();
+    sparrowAnimFrameCache.set(sparrowFrames, byKey);
+  }
+  const key = `${animCfg.anim}|${animCfg.prefix || ''}|${animCfg.indices?.join(',') || ''}|${animCfg.sparrowFrameNames?.join(',') || ''}`;
+  const hit = byKey.get(key);
+  if (hit) return hit;
+  const resolved = getFramesForAnimation(sparrowFrames, animCfg);
+  byKey.set(key, resolved);
+  return resolved;
+}
 
 export interface LoadedCharacterAssets {
   record: CharacterRecord;
@@ -122,6 +143,7 @@ export function drawCharacter({
   alpha = 1,
   forceLoop,
 }: DrawCharacterOptions): void {
+  if (alpha <= 0.002) return;
   ctx.save();
   ctx.globalAlpha = alpha;
 
@@ -188,9 +210,9 @@ export function drawCharacter({
   const offY = (animCfg?.offsetY || 0) * scale * 0.55;
 
   if (record.mode === 'sparrow' && assets.spriteImage && assets.sparrowFrames.length > 0) {
-    let frames = getFramesForAnimation(assets.sparrowFrames, animCfg);
+    let frames = getCachedFramesForAnimation(assets.sparrowFrames, animCfg);
     if (frames.length === 0) {
-      frames = getFramesForAnimation(assets.sparrowFrames, record.animations.idle);
+      frames = getCachedFramesForAnimation(assets.sparrowFrames, record.animations.idle);
     }
     if (frames.length === 0) {
       frames = assets.sparrowFrames.slice(0, 1);

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   CharacterRecord,
+  DialogueCharacterRecord,
   DialogueConfig,
   ModImageRecord,
   ModRecord,
@@ -44,9 +45,10 @@ import { ImagesPanel } from './ImagesPanel';
 import { VideosPanel } from './VideosPanel';
 import { SpritesheetGenerator } from './SpritesheetGenerator';
 import { DialogueStudio } from './DialogueStudio';
+import { ModFilesPanel } from './ModFilesPanel';
 import { buildChartRefScripts, slugifySimple } from '../lib/scriptParser';
 
-type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'videos' | 'spritesheet' | 'dialogue';
+type WorkspaceTab = 'songs' | 'characters' | 'stages' | 'scripts' | 'images' | 'videos' | 'spritesheet' | 'dialogue' | 'folders';
 
 interface ModWorkspaceProps {
   mod: ModRecord;
@@ -343,6 +345,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     onUpdateMod({ ...mod, dialogues, updatedAt: Date.now() });
   };
 
+  const handleSaveDialogueCharacters = (dialogueCharacters: DialogueCharacterRecord[]) => {
+    onUpdateMod({ ...mod, dialogueCharacters, updatedAt: Date.now() });
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 pb-24 md:pb-12">
       {/* Hidden inputs */}
@@ -433,7 +439,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       </div>
 
       {/* Segmented Workspace Tabs */}
-      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#15171e] border border-[#272b36]">
+      <div className="flex md:inline-flex overflow-x-auto md:flex-wrap max-w-full items-center gap-1 p-1 rounded-xl bg-[#15171e] border border-[#272b36]">
         {(
           [
             { id: 'songs', label: `Songs (${mod.songs.length})` },
@@ -443,13 +449,14 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             { id: 'images', label: `Images (${mod.images?.length || 0})` },
             { id: 'videos', label: `Videos (${mod.videos?.length || 0})` },
             { id: 'dialogue', label: `Dialogue (${mod.dialogues?.length || 0})` },
+            { id: 'folders', label: 'Folders' },
             { id: 'spritesheet', label: 'Spritesheet Maker' },
           ] as const
         ).map((item) => (
           <button
             key={item.id}
             onClick={() => setTab(item.id)}
-            className={`min-h-[38px] px-4 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`min-h-[44px] px-3.5 sm:px-4 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               tab === item.id
                 ? 'bg-[#1c1f29] text-[#f2f4f8]'
                 : 'text-[#939aab] hover:text-[#f2f4f8]'
@@ -893,8 +900,27 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         <DialogueStudio
           modId={mod.id}
           songs={mod.songs}
+          stages={mod.stages}
+          images={mod.images || []}
           dialogues={mod.dialogues || []}
+          dialogueCharacters={mod.dialogueCharacters || []}
           onSaveDialogues={handleSaveDialogues}
+          onSaveDialogueCharacters={handleSaveDialogueCharacters}
+          onToast={onToast}
+        />
+      )}
+
+      {tab === 'folders' && (
+        <ModFilesPanel
+          mod={mod}
+          onUpdateMod={onUpdateMod}
+          onJump={(target) => {
+            if ('editSong' in target) {
+              onEditSong(target.editSong);
+            } else {
+              setTab(target.tab);
+            }
+          }}
           onToast={onToast}
         />
       )}
