@@ -335,7 +335,11 @@ export default function App() {
       : activeMod?.stages.find((st) => st.id === activeSong?.stageId) || activeMod?.stages[0];
 
   return (
-    <div className="min-h-screen bg-[#0d0e12] text-[#f2f4f8] flex flex-col overflow-x-hidden">
+    <div
+      className={`${
+        view === 'editor' ? 'h-dvh overflow-hidden' : 'min-h-screen overflow-x-hidden'
+      } bg-[#0d0e12] text-[#f2f4f8] flex flex-col`}
+    >
       {/* Hidden Global Import Inputs */}
       <input
         ref={zipInputRef}
@@ -457,7 +461,7 @@ export default function App() {
 
       {/* Main Content */}
       {view !== 'play' && (
-        <main className="flex-1 min-h-0">
+        <main className="flex-1 min-h-0 flex flex-col">
           {view === 'library' && (
             <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-12 pb-24 md:pb-14">
               {!hydrated ? (

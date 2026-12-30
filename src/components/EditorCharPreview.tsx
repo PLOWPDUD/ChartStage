@@ -53,7 +53,7 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
   onClose,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const canvasSizeRef = useRef({ w: 288, h: 160, dpr: getOptimalCanvasDpr(performanceMode) });
+  const canvasSizeRef = useRef({ w: 0, h: 0, dpr: getOptimalCanvasDpr(performanceMode) });
   const assetsRef = useRef<{
     player: LoadedCharacterAssets | null;
     opponent: LoadedCharacterAssets | null;
@@ -90,7 +90,7 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     let cachedGrad: CanvasGradient | null = null;
@@ -120,9 +120,19 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
       ro = new ResizeObserver(syncSize);
       ro.observe(canvas);
     }
+    window.addEventListener('resize', syncSize);
 
     let raf = 0;
     const render = () => {
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      if (
+        cw > 0 &&
+        ch > 0 &&
+        (cw !== canvasSizeRef.current.w || ch !== canvasSizeRef.current.h)
+      ) {
+        syncSize();
+      }
       const { w, h } = canvasSizeRef.current;
       if (w > 0 && h > 0) {
         const ms = currentMsRef.current;
@@ -285,6 +295,7 @@ export const EditorCharPreview: React.FC<EditorCharPreviewProps> = ({
     return () => {
       cancelAnimationFrame(raf);
       ro?.disconnect();
+      window.removeEventListener('resize', syncSize);
     };
   }, [currentMsRef, playerChar, opponentChar, gfChar, performanceMode]);
 

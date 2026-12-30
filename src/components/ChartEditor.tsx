@@ -297,7 +297,6 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const [hasChanges, setHasChanges] = useState(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentMs, setCurrentMs] = useState(0);
   const [activeSectionIdx, setActiveSectionIdx] = useState(0);
   const [tool, setTool] = useState<EditorTool>('draw');
   const [noteTypeBrush, setNoteTypeBrush] = useState<string>(''); // '' = Normal
@@ -366,8 +365,8 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasMetricsRef = useRef({
-    w: 800,
-    h: 600,
+    w: 0,
+    h: 0,
     dpr: getOptimalCanvasDpr(settings.performanceMode),
   });
   const seekInputRef = useRef<HTMLInputElement | null>(null);
@@ -579,7 +578,6 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     setDurationMs(song.durationMs);
     setInstName(song.instFileName || '');
     setVoicesName(song.voicesFileName || '');
-    setCurrentMs(0);
     currentMsRef.current = 0;
     syncScrubUi(0);
     activeSectionIdxRef.current = 0;
@@ -735,7 +733,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     if (isPlaying) {
       const pos = engine.pause();
       currentMsRef.current = pos;
-      setCurrentMs(pos);
+      syncScrubUi(pos);
       setIsPlaying(false);
     } else {
       lastStepHitRef.current = -1;
@@ -754,6 +752,11 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     }
   };
 
+  useEffect(() => {
+    syncScrubUi(currentMsRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [durationMs]);
+
   const scrubToMsDirect = (ms: number) => {
     const clamped = Math.max(0, Math.min(durationMs, ms));
     currentMsRef.current = clamped;
@@ -770,7 +773,6 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const seekToMs = (ms: number) => {
     const clamped = Math.max(0, Math.min(durationMs, ms));
     currentMsRef.current = clamped;
-    setCurrentMs(clamped);
     syncScrubUi(clamped);
     engineRef.current?.seek(clamped);
     const step = timeToStep(clamped, timingRef.current);
@@ -1754,7 +1756,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     const panDrag = panDragRef.current;
     if (panDrag && (!e || e.pointerId === panDrag.pointerId)) {
       panDragRef.current = null;
-      setCurrentMs(currentMsRef.current);
+      syncScrubUi(currentMsRef.current);
       setCanvasCursor(tool === 'pan' || tool === 'move' ? 'grab' : 'crosshair');
     }
 
@@ -1839,7 +1841,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     const lowWaveStep =
@@ -1870,8 +1872,18 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       ro = new ResizeObserver(syncCanvasMetrics);
       ro.observe(canvas);
     }
+    window.addEventListener('resize', syncCanvasMetrics);
 
     const render = () => {
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      if (
+        cw > 0 &&
+        ch > 0 &&
+        (cw !== canvasMetricsRef.current.w || ch !== canvasMetricsRef.current.h)
+      ) {
+        syncCanvasMetrics();
+      }
       const { w, h } = canvasMetricsRef.current;
       if (w === 0 || h === 0) {
         rafRef.current = requestAnimationFrame(render);
@@ -1913,7 +1925,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
         if (ms >= durationMs) {
           engine.pause();
-          setCurrentMs(ms);
+          syncScrubUi(ms);
           setIsPlaying(false);
         }
       } else if (dragMoveRef.current?.moved) {
@@ -2287,6 +2299,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     return () => {
       cancelAnimationFrame(rafRef.current);
       ro?.disconnect();
+      window.removeEventListener('resize', syncCanvasMetrics);
     };
   }, [
     durationMs,
@@ -2781,7 +2794,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         {addingEvent && (
           <div className="rounded-xl bg-[#0d0e12] border border-[#272b36] p-3 space-y-2">
             <div className="flex items-center justify-between text-[11px] font-mono text-[#939aab]">
-              <span>At playhead: {formatTimeMs(currentMs)}</span>
+              <span>At playhead: {formatTimeMs(currentMsRef.current)}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -3274,7 +3287,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   );
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-48px)] sm:h-[calc(100dvh-64px)] bg-[#0d0e12]">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#0d0e12]">
       {/* Top Toolbar */}
       <div className="flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#272b36] bg-[#15171e] shrink-0 overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
@@ -3760,11 +3773,11 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       {/* Main Split Body */}
       <div className="flex-1 flex min-h-0">
         {/* Grid Canvas Column */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <div className="px-3 sm:px-4 py-1.5 border-b border-[#272b36] bg-[#111319] flex items-center justify-between gap-2 sm:gap-4 text-xs text-[#939aab]">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          <div className="px-3 sm:px-4 py-1.5 border-b border-[#272b36] bg-[#111319] flex items-center justify-between gap-2 sm:gap-4 text-xs text-[#939aab] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <div className="truncate font-mono tabular-nums">
-                <span ref={timeReadoutRef}>{formatTimeMs(currentMs)}</span> / {formatTimeMs(durationMs)} · {bpm} BPM · {noteCounts.total}{' '}
+                <span ref={timeReadoutRef}>{formatTimeMs(currentMsRef.current)}</span> / {formatTimeMs(durationMs)} · {bpm} BPM · {noteCounts.total}{' '}
                 notes{noteCounts.hurt > 0 ? ` (${noteCounts.hurt} hurt)` : ''}
               </div>
               {selectedNoteInfo && (

@@ -3056,7 +3056,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (loading) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     let lastFramePerf = performance.now();
@@ -3093,6 +3093,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const dtSec = Math.min(0.05, Math.max(0, (now - lastFramePerf) / 1000));
       lastFramePerf = now;
 
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      if (
+        cw > 0 &&
+        ch > 0 &&
+        (cw !== canvasMetricsRef.current.w || ch !== canvasMetricsRef.current.h)
+      ) {
+        syncCanvasMetrics();
+      }
       const { w, h, dpr: canvasDpr, safeBottom } = canvasMetricsRef.current;
       const isPortrait = h > w * 1.05;
       const sim = simRef.current;
